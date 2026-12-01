@@ -4,6 +4,7 @@
 // import-modal.ts; its controls say what they do in `data-action`, handled here in one place.
 import { applyTheme, getStoredTheme, setTheme, type ThemeChoice } from '../theme.js';
 import { errorMessage, escapeHtml } from './html.js';
+import { PROTECTED_ENVIRONMENT_CODE } from '../../shared/mi-environments.js';
 import {
   importErrorHtml,
   importPickerBodyHtml,
@@ -159,6 +160,8 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   let schemaRows: SchemaTag[] = []; // working copy of tags, edited in place
   const invalidAdditionalOptionsRows = new WeakSet<SchemaTag>();
   let valueRows: ValueRow[] = []; // working copy of {name, value}
+  /** The MI environment `valueRows` were loaded in (PP-4840): sent with a save. */
+  let valuesEnvironment: string | undefined;
   let selectedValueIndex = 0;
   let importReviewCandidates: ImportCandidate[] = []; // last-fetched import-plan's "importable" list, for applyImportPlan()
   let importReviewPageName = ''; // source page name, for the post-apply banner
@@ -361,6 +364,8 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
 
     if (!edited) {
       valueRows = freshRows;
+      // The rows' environment: rows edited while this load ran stay of the one they were loaded from.
+      valuesEnvironment = data.environment;
     }
 
     jsonBaseline.values = snapshotValuesJson(freshRows);
@@ -1147,6 +1152,27 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
 
     if (r.ok && data && typeof data === 'object') {
       return data;
+    }
+
+    // A protected MI environment (PP-4840): the server asks, naming the environment it works with now,
+    // and takes the save once it is confirmed for that one.
+    if (r.status === 409 && data?.code === PROTECTED_ENVIRONMENT_CODE && data.confirmation) {
+      const { confirmation } = data;
+      const confirmed = await new Promise<boolean>((resolve) =>
+        showConfirmModal(data.error || 'This MI environment is protected: save to it?', () => resolve(true), {
+          okText: 'Save to ' + (data.environment || 'it'),
+          onCancel: () => resolve(false),
+          deliberate: true,
+        }),
+      );
+
+      if (!confirmed) {
+        showBanner('warning', 'Not saved: the MI environment is protected and the save was not confirmed.', true);
+
+        return null;
+      }
+
+      return putSave<T>(url, { ...(body as object), confirmEnvironment: confirmation });
     }
 
     let message =
@@ -1995,12 +2021,21 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       return;
     }
 
-    showJsonDiffModal(beforeText, afterText, () => commitSave(() => commitValuesSave(tags, afterText)));
+    // The environment the tags were loaded in, taken with them: a refresh while the diff is open
+    // brings the rows of the environment the server works with now, and with them its name, which
+    // would have let these tags through the server's check.
+    const environment = valuesEnvironment;
+
+    showJsonDiffModal(beforeText, afterText, () => commitSave(() => commitValuesSave(tags, afterText, environment)));
   }
 
-  async function commitValuesSave(tags: ValueRow[], afterText: string) {
+  async function commitValuesSave(tags: ValueRow[], afterText: string, environment: string | undefined) {
     const saveEditSeq = editSeq;
-    const data = await putSave<ValuesSaveResponse>('/@api/variables/values', { tags });
+    // With the environment the values were loaded in: the server refuses them in another one.
+    const data = await putSave<ValuesSaveResponse>('/@api/variables/values', {
+      tags,
+      ...(environment !== undefined ? { environment } : {}),
+    });
 
     if (!data) {
       return;

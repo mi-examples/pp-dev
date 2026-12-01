@@ -54,6 +54,7 @@ export interface RequestUser {
 // The name rules, shared with the dev panel (which checks them as you type).
 export { MAX_USER_NAME_LENGTH, getUserNameError } from '../shared/user-names.js';
 import { USER_HOST_SUFFIX, getUserNameError } from '../shared/user-names.js';
+import { miInstanceKey } from '../shared/mi-environments.js';
 
 /**
  * Whether `host` is the main host, `localhost`, the one the default user works on. An IP address
@@ -94,6 +95,15 @@ export function getUserOrigin(req: IncomingMessage, name?: string): string {
   return `${isSecureRequest(req) ? 'https' : 'http'}://${name ? `${name}.` : ''}localhost${port ? `:${port}` : ''}`;
 }
 
+/** What {@link UserRegistry.saveState} keeps. */
+export interface UserRegistryState {
+  context: string | undefined;
+  instance: string | undefined;
+  users: SavedUser[];
+  defaultUserName: string | undefined;
+  renamed: [string, string][];
+}
+
 export class UserRegistry {
   readonly #users = new Map<string, SavedUser>();
 
@@ -116,17 +126,64 @@ export class UserRegistry {
 
   #context: string | undefined;
 
+  /** The MI instance the users are of (see {@link isOf}), with the context. */
+  #instance: string | undefined;
+
   /**
-   * Ties the users to a project and MI instance. Switching to another one (a dev server restart with
-   * another `mi.url`, in the same process) drops every user: their tokens and sessions belong to
-   * the old instance and must not be sent to the new one.
+   * Ties the users to a project and MI instance (`instance`, its URL). Switching to another one (a
+   * dev server restart with another `mi.url`, in the same process) drops every user: their tokens
+   * and sessions belong to the old instance and must not be sent to the new one.
    */
-  useContext(context: string): void {
+  useContext(context: string, instance?: string): void {
     if (this.#context !== undefined && this.#context !== context) {
       this.clear();
     }
 
     this.#context = context;
+    this.#instance = instance === undefined ? undefined : miInstanceKey(instance);
+  }
+
+  /**
+   * Whether the users are of the MI instance at `instance` (or of none yet). A dev server switching
+   * to another instance (PP-4840) still answers requests of the old one for a while: its proxy and
+   * routes must not act for the new instance's users.
+   */
+  isOf(instance: string): boolean {
+    return this.#instance === undefined || this.#instance === miInstanceKey(instance);
+  }
+
+  /**
+   * The users and their context, for {@link restoreState}: a dev server restart sets the users up
+   * for its MI instance before it can still fail, and the server that stays must not keep them.
+   */
+  saveState(): UserRegistryState {
+    return {
+      context: this.#context,
+      instance: this.#instance,
+      users: [...this.#users.values()],
+      defaultUserName: this.#defaultUserName,
+      renamed: [...this.#renamed],
+    };
+  }
+
+  /** Puts back what {@link saveState} took; the users of now are removed, as on a context change. */
+  restoreState(state: UserRegistryState): void {
+    this.clear();
+
+    for (const user of state.users) {
+      this.#users.set(user.name, user);
+    }
+
+    this.#defaultUserName = state.defaultUserName;
+    this.#renamed.clear();
+
+    for (const [from, to] of state.renamed) {
+      this.#renamed.set(from, to);
+    }
+
+    this.#context = state.context;
+    this.#instance = state.instance;
+    this.#notifyChange();
   }
 
   /** The context set by {@link useContext}. */
@@ -342,8 +399,12 @@ export class UserRegistry {
    * the proxy and the Request Inspector look at a request at different moments (a page-data load
    * can come in between), and a default user changed meanwhile must not make one of them file
    * the request under another user than the one it went to MI as.
+   *
+   * `instance`, given by the code of one MI instance (its user host guard, its proxy): while the
+   * users are another instance's, the request goes as no saved user (a user host, `undefined`; the
+   * main host, the original user), and stays so for the rest of it.
    */
-  resolve(req: Pick<IncomingMessage, 'headers'>): RequestUser | undefined {
+  resolve(req: Pick<IncomingMessage, 'headers'>, instance?: string): RequestUser | undefined {
     if (this.#resolved.has(req)) {
       return this.#resolved.get(req);
     }
@@ -351,7 +412,9 @@ export class UserRegistry {
     const name = getUserNameFromHost(req.headers.host);
     let requestUser: RequestUser | undefined;
 
-    if (name === undefined) {
+    if (instance !== undefined && !this.isOf(instance)) {
+      requestUser = name === undefined ? { key: '', user: undefined } : undefined;
+    } else if (name === undefined) {
       const user = isMainHost(req.headers.host) ? this.defaultUser : undefined;
 
       requestUser = { key: user?.name ?? '', user };
@@ -391,9 +454,10 @@ function isPageNavigation(req: IncomingMessage): boolean {
  * page as nobody in particular: a page load on the old host of a renamed user moves to the new one, any other
  * gets a 404. Works for both the Vite and the Next.js dev servers.
  */
-export function createUserHostGuard(registry: UserRegistry = userRegistry) {
+export function createUserHostGuard(registry: UserRegistry = userRegistry, instance?: string) {
   return (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
-    const requestUser = registry.resolve(req);
+    // As the code of this MI instance sees the users: none of another instance's (see resolve).
+    const requestUser = registry.resolve(req, instance);
     const name = getUserNameFromHost(req.headers.host) ?? '';
 
     // A renamed user's old host: a page load moves the tab to the new host; anything else (a

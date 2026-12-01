@@ -16,6 +16,10 @@ export * from './lib/pp-dev-config.js';
 function vitePPDev(options: NormalizedVitePPDevOptions): Plugin {
   const {
     templateName,
+    envName,
+    envProtected,
+    sessionCookieName,
+    environments,
     templateLess,
     backendBaseURL,
     miHudLess,
@@ -58,6 +62,7 @@ function vitePPDev(options: NormalizedVitePPDevOptions): Plugin {
     },
     config: (config) => {
       config.clientInjectionPlugin = {
+        envName,
         backendBaseURL,
         appId,
         templateLess,
@@ -99,6 +104,8 @@ function vitePPDev(options: NormalizedVitePPDevOptions): Plugin {
         templateName,
         internalServer,
         backendBaseURL,
+        envName,
+        sessionCookieName,
         mi: { appId, templateLess, miHudLess, disableSSLValidation, v7Features, personalAccessToken },
         inspector: {
           enabled: inspectorEnabled !== false,
@@ -117,6 +124,10 @@ function vitePPDev(options: NormalizedVitePPDevOptions): Plugin {
 
       if (backendBaseURL && chain.mi) {
         const mi = chain.mi;
+
+        if (envName) {
+          server.config.logger.info(colors.blue(`🧭 MI environment: ${envName}`));
+        }
 
         server.config.logger.info(colors.blue(`🌐 Backend URL: ${backendBaseURL}`));
         server.config.logger.info(colors.blue(`🆔 Custom App ID: ${appId}`));
@@ -147,6 +158,10 @@ function vitePPDev(options: NormalizedVitePPDevOptions): Plugin {
           persistUsers,
           projectRoot: server.config.root || process.cwd(),
           miUrl: backendBaseURL,
+          envName,
+          appId,
+          envProtected,
+          environments,
         });
 
         clientServices.set(server.environments.client, clientService);

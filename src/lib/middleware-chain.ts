@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Connect, ViteDevServer } from 'vite';
 import { MiAPI } from './pp.middleware.js';
 import { initPPRedirect } from './pp-redirect.middleware.js';
-import { initProxyCache } from './proxy-cache.middleware.js';
+import { initProxyCache, useMiEnvironment } from './proxy-cache.middleware.js';
 import proxyPassMiddleware from './proxy-pass.middleware.js';
 import { initLoadPPData } from './load-pp-data.middleware.js';
 import { initRewriteResponse, type RewriteResponseOptions } from './rewrite-response.middleware.js';
@@ -18,6 +18,8 @@ import { createRequestCaptureMiddleware } from './request-capture.middleware.js'
 import { registerInspectorRoutes, INSPECTOR_PATH } from './request-inspector.js';
 import { RequestStore } from './request-store.js';
 import { createUserHostGuard } from './user-registry.js';
+import { ENVIRONMENT_API_PATH } from './environment-route.js';
+import { createSessionCookieMiddleware } from './session-cookie.middleware.js';
 import { createDevPanelAssetMiddleware } from './dev-panel.js';
 import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
@@ -47,6 +49,10 @@ export interface MiddlewareChainOptions {
   internalServer: Application;
   /** MI; without it the chain has no proxy, no page data and no rewrite. */
   backendBaseURL?: string;
+  /** The named MI environment (`envs`) `backendBaseURL` is of; `undefined` for the top-level one. */
+  envName?: string;
+  /** The browser's name of the MI session cookie (see `session-cookie.middleware.ts`). @default MI's own */
+  sessionCookieName?: string;
   mi: {
     appId?: number;
     templateLess: boolean;
@@ -102,7 +108,26 @@ export function createMiddlewareChain(options: MiddlewareChainOptions): Middlewa
   const essential: ChainMiddleware[] = [];
 
   if (backendBaseURL) {
-    const userHostGuard = asChain(createUserHostGuard());
+    // First: everything after it, pp-dev's routes included, sees the session under MI's name.
+    const sessionCookie = asChain(createSessionCookieMiddleware(options.sessionCookieName));
+
+    main.push(sessionCookie);
+    essential.push(sessionCookie);
+
+    // But for the MI environment the server works with: after a switch to another MI instance, a tab
+    // on the host of a user that instance doesn't have asks it to learn the switch and reload.
+    // The users of this chain's MI instance only: a dev server for another one may have set them up
+    // since (a switch, PP-4840), and this one still answers requests for a moment.
+    const guard = createUserHostGuard(undefined, backendBaseURL);
+    const userHostGuard = asChain((req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
+      if ((req.url ?? '').split('?')[0] === ENVIRONMENT_API_PATH) {
+        next();
+
+        return;
+      }
+
+      guard(req, res, next);
+    });
 
     main.push(userHostGuard);
     essential.push(userHostGuard);
@@ -164,13 +189,16 @@ export function createMiddlewareChain(options: MiddlewareChainOptions): Middlewa
       );
     }
 
+    // Whether or not the proxy cache is on: the page data is cached apart, and dropped with it.
+    const environment = useMiEnvironment({ name: options.envName, url: backendBaseURL, appId: options.mi.appId });
+
     const miConfig = getMiAPIOptions(backendBaseURL, options.mi);
 
     mi = new MiAPI(backendBaseURL, miConfig);
 
     if (proxy.cache) {
       proxyCacheTtl = resolveProxyCacheTtl(proxy.cacheTtl);
-      main.push(asChain(initProxyCache({ devServer: proxy.devServer, ttl: proxyCacheTtl })));
+      main.push(asChain(initProxyCache({ devServer: proxy.devServer, ttl: proxyCacheTtl, environment })));
     }
 
     // Before the proxy, so the v7 internal page name is there for the `/data/page/` rewrites.

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import express from 'express';
 import type { ViteDevServer } from 'vite';
-import type { ServerResponse } from 'node:http';
+import http, { type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createInternalServer } from '../../../src/lib/internal.middleware.js';
 import {
   DEFAULT_PROXY_CACHE_TTL_MS,
   endUnhandledInternalRequest,
@@ -17,6 +19,7 @@ import { ClientService } from '../../../src/lib/client.service.js';
 import type { DistService } from '../../../src/lib/dist.service.js';
 import type { MiAPI } from '../../../src/lib/pp.middleware.js';
 import { createLogger } from '../../../src/lib/logger.js';
+import { setEnvSwitchFailure } from '../../../src/lib/env-switch.js';
 
 /** A response as the chain sees it: what was answered, and whether the headers are out. */
 function makeRes() {
@@ -126,10 +129,12 @@ describe('dev server setup', () => {
       });
     });
 
-    it('takes the token from MI_ACCESS_TOKEN when the config has none', () => {
+    // PP-4840: the config resolves the token (MI_ACCESS_TOKEN for the default environment only). A
+    // named environment without a token of its own must not get MI_ACCESS_TOKEN here, sent to its MI.
+    it('does not take the token from MI_ACCESS_TOKEN when the config resolved none', () => {
       vi.stubEnv('MI_ACCESS_TOKEN', 'env-token');
 
-      expect(getMiAPIOptions('https://mi.example.com', { templateLess: true }).personalAccessToken).toBe('env-token');
+      expect(getMiAPIOptions('https://mi.example.com', { templateLess: true }).personalAccessToken).toBeUndefined();
     });
   });
 
@@ -149,6 +154,8 @@ describe('dev server setup', () => {
         persistUsers: false,
         projectRoot: process.cwd(),
         miUrl: 'https://mi.example.com',
+        envProtected: false,
+        environments: [{ name: 'default', hasUrl: true, protected: false }],
       });
       const paths = (app.router.stack as Array<{ route?: { path: string } }>)
         .map((layer) => layer.route?.path)
@@ -161,6 +168,94 @@ describe('dev server setup', () => {
       // The token login too: it was the Vite plugin's alone, and the form pp-dev adds to MI's login
       // page had no route to post to under `pp-dev next`.
       expect(paths).toContain('/@api/login');
+    });
+
+    // PP-4840 phase 2: `envProtected` reaches both writes to MI, the sync and the values save.
+    it('makes a protected environment ask before a sync and a values save', async () => {
+      const handlers = new Map<string, (...args: any[]) => any>();
+      const server = {
+        ws: { on: vi.fn((event: string, handler: () => void) => handlers.set(event, handler)), send: vi.fn() },
+        config: { clientInjectionPlugin: { v7Features: false } },
+      } as unknown as ViteDevServer;
+      const app = createInternalServer();
+      const miAPI = { getAssets: vi.fn(), applyPageVariables: vi.fn() } as unknown as MiAPI;
+      const clientService = startSyncAndUsers({
+        server,
+        internalServer: app,
+        distService: { stopBuilds: vi.fn() } as unknown as DistService,
+        miAPI,
+        persistUsers: false,
+        projectRoot: process.cwd(),
+        miUrl: 'https://mi.example.com',
+        envName: 'staging',
+        appId: 42,
+        envProtected: true,
+        environments: [
+          { name: 'default', hasUrl: true, protected: false },
+          { name: 'staging', hasUrl: true, protected: true },
+        ],
+      });
+      const httpServer = http.createServer(app);
+
+      await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+
+      try {
+        const { port } = httpServer.address() as AddressInfo;
+        const res = await fetch(`http://127.0.0.1:${port}/@api/variables/values`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          // Loaded in this environment (PP-4840 phase 4: a save of another one's values is refused).
+          body: JSON.stringify({
+            tags: [{ name: 'a', value: '1' }],
+            environment: 'staging https://mi.example.com 42',
+          }),
+        });
+
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ code: 'PROTECTED_ENVIRONMENT', environment: 'staging' });
+
+        // What the panel's switcher offers.
+        const environment = await fetch(`http://127.0.0.1:${port}/@api/environment`).then((r) => r.json());
+
+        expect(environment).toEqual({
+          current: 'staging',
+          environments: [
+            { name: 'default', hasUrl: true, protected: false },
+            { name: 'staging', hasUrl: true, protected: true },
+          ],
+          // No command registered a way to restart here.
+          canSwitch: false,
+        });
+
+        // A server started again after a failed switch says why, for the tabs that wait for it.
+        setEnvSwitchFailure({ name: 'default', error: 'it did not start' });
+
+        try {
+          const afterFailure = await fetch(`http://127.0.0.1:${port}/@api/environment`).then((r) => r.json());
+
+          expect(afterFailure.failedSwitch).toEqual({ name: 'default', error: 'it did not start' });
+        } finally {
+          setEnvSwitchFailure(undefined);
+        }
+        expect(miAPI.applyPageVariables).not.toHaveBeenCalled();
+
+        const client = { send: vi.fn() };
+        const sync = handlers.get('template:sync')!({}, client);
+
+        await vi.waitFor(() =>
+          expect(client.send).toHaveBeenCalledWith(
+            'template:sync:action-required',
+            expect.objectContaining({ title: 'Protected MI environment', confirmText: 'Sync to staging' }),
+          ),
+        );
+        expect(miAPI.getAssets).not.toHaveBeenCalled();
+
+        clientService.dispose();
+        await sync;
+      } finally {
+        clientService.dispose();
+        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      }
     });
   });
 

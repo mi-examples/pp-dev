@@ -1,11 +1,14 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createMiddlewareChain, type MiddlewareChain } from '../../../src/lib/middleware-chain.js';
 import { createInternalServer } from '../../../src/lib/internal.middleware.js';
+import { registerEnvironmentRoute } from '../../../src/lib/environment-route.js';
 import { runMiddlewareChain } from '../../../src/lib/dev-server-setup.js';
-import { invalidateProxyCache } from '../../../src/lib/proxy-cache.middleware.js';
+import { invalidateProxyCache, onProxyCacheInvalidate } from '../../../src/lib/proxy-cache.middleware.js';
 import { clearAPICache } from '../../../src/lib/load-pp-data.middleware.js';
+import { originalSession } from '../../../src/lib/original-session.js';
+import { userRegistry } from '../../../src/lib/user-registry.js';
 
 /**
  * The request pipeline `pp-dev` and `pp-dev next` share. Each used to build its own, and the two
@@ -87,11 +90,11 @@ describe('the middleware chain', () => {
     clearAPICache();
   });
 
-  function build(backend: boolean, inspector = true, base = BASE) {
+  function build(backend: boolean, inspector = true, base = BASE, internalServer = createInternalServer()) {
     return createMiddlewareChain({
       base,
       templateName: 'chain-app',
-      internalServer: createInternalServer(),
+      internalServer,
       backendBaseURL: backend ? upstreamUrl : undefined,
       mi: { appId: 1, templateLess: true, miHudLess: true, disableSSLValidation: false, v7Features: true },
       inspector: { enabled: inspector, maxMemory: 1024 * 1024, captureLimit: 64 * 1024 },
@@ -110,7 +113,13 @@ describe('the middleware chain', () => {
     let port: number;
 
     beforeAll(async () => {
-      chain = build(true);
+      const internalServer = createInternalServer();
+
+      registerEnvironmentRoute(internalServer, {
+        current: 'stg70',
+        environments: [{ name: 'stg70', hasUrl: true, protected: false }],
+      });
+      chain = build(true, true, BASE, internalServer);
       server = serveChain(chain);
       port = await listen(server);
     });
@@ -170,6 +179,18 @@ describe('the middleware chain', () => {
       expect(upstreamHits).toEqual([]);
     });
 
+    // After a switch to another MI instance, a tab on the host of a user it doesn't have got a 404
+    // here, and waited for the switch until its timeout.
+    it('tells a user host with no saved user the MI environment, and nothing else', async () => {
+      const res = await get(port, '/@api/environment', { host: `nobody.localhost:${port}` });
+      const other = await get(port, '/@api/requests', { host: `nobody.localhost:${port}` });
+
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body)).toMatchObject({ current: 'stg70' });
+      expect(other.status).toBe(404);
+      expect(other.body).toContain('no user named "nobody"');
+    });
+
     it('captures what went through for the inspector', async () => {
       await get(port, '/data/page/1/captured.json');
 
@@ -194,6 +215,157 @@ describe('the middleware chain', () => {
       } finally {
         await close(essential);
       }
+    });
+  });
+
+  // PP-4840: a dev server started in another MI environment (a Vite restart, in the same process)
+  // drops what the previous one cached; one started again in the same environment keeps it.
+  it('drops the cache when a chain is built for another MI environment', () => {
+    const dropped = vi.fn();
+    const environment = (envName?: string) =>
+      createMiddlewareChain({
+        base: BASE,
+        templateName: 'chain-app',
+        internalServer: createInternalServer(),
+        backendBaseURL: upstreamUrl,
+        envName,
+        mi: { appId: 1, templateLess: true, miHudLess: true, disableSSLValidation: false, v7Features: true },
+        inspector: { enabled: false, maxMemory: 1024, captureLimit: 1024 },
+        proxy: { cache: true, cacheTtl: 60_000 },
+        rewrite: () => ({ predicate: () => false, transform: (response) => response }),
+      });
+
+    environment('dev');
+
+    const unsubscribe = onProxyCacheInvalidate(dropped);
+
+    try {
+      environment('dev');
+      expect(dropped).not.toHaveBeenCalled();
+
+      environment('staging');
+      expect(dropped).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  // PP-4840: the proxy binds the login on localhost to its MI instance, and the dev panel's MiAPI and
+  // the login route ask for it by that instance. Keys that didn't agree (a trailing slash) would drop
+  // every login without a word.
+  it("gives the chain's MiAPI the login its proxy follows, whatever trailing slash the URL has", async () => {
+    const chain = createMiddlewareChain({
+      base: BASE,
+      templateName: 'chain-app',
+      internalServer: createInternalServer(),
+      backendBaseURL: `${upstreamUrl}/`,
+      mi: { appId: 1, templateLess: true, miHudLess: true, disableSSLValidation: false, v7Features: true },
+      inspector: { enabled: false, maxMemory: 1024, captureLimit: 1024 },
+      proxy: { cache: false, cacheTtl: 60_000 },
+      rewrite: () => ({ predicate: () => false, transform: (response) => response }),
+    });
+
+    try {
+      expect(originalSession.instance).toBe(upstreamUrl);
+
+      // Logged in on localhost, as the proxy would find it.
+      originalSession.restoreState({ ...originalSession.saveState(), state: 'active', session: 'MAIN' });
+
+      const getAll = vi.spyOn(chain.mi!['pageApi'], 'getAll').mockResolvedValue([] as never);
+
+      await chain.mi!.listPages({});
+
+      expect(JSON.stringify(getAll.mock.calls[0])).toContain('metric_insights_session=MAIN');
+    } finally {
+      originalSession.clear();
+    }
+  });
+
+  // PP-4840: a dev server switching to another MI instance still answers requests of the old one for
+  // a while. Its chain took the new instance's saved users for its own, and sent their tokens to the
+  // old instance.
+  describe("a saved user of another MI instance's", () => {
+    let mi: http.Server;
+    let miUrl: string;
+    let received: { url?: string; authorization?: string; cookie?: string }[];
+    let server: http.Server;
+    let port: number;
+    const saved = userRegistry.saveState();
+
+    beforeAll(async () => {
+      mi = http.createServer((req, res) => {
+        received.push({ url: req.url, authorization: req.headers.authorization, cookie: req.headers.cookie });
+        res.setHeader('content-type', 'application/json');
+        res.end('{}');
+      });
+      miUrl = `http://127.0.0.1:${await listen(mi)}`;
+      server = serveChain(
+        createMiddlewareChain({
+          base: BASE,
+          templateName: 'chain-app',
+          internalServer: createInternalServer(),
+          backendBaseURL: `${miUrl}/`,
+          mi: { appId: 1, templateLess: true, miHudLess: true, disableSSLValidation: false, v7Features: true },
+          inspector: { enabled: false, maxMemory: 1024, captureLimit: 1024 },
+          proxy: { cache: true, cacheTtl: 60_000 },
+          rewrite: () => ({ predicate: () => false, transform: (response) => response }),
+        }),
+      );
+      port = await listen(server);
+    });
+
+    afterAll(async () => {
+      userRegistry.restoreState(saved);
+      await close(server);
+      await close(mi);
+    });
+
+    beforeEach(() => {
+      received = [];
+      userRegistry.clear();
+    });
+
+    it("goes as this instance's saved user while the users are its own", async () => {
+      userRegistry.useContext(`/app\n${miUrl}`, miUrl);
+      userRegistry.add({ name: 'bob', kind: 'token', token: 'this-token' });
+
+      const res = await get(port, '/api/items', { host: `bob.localhost:${port}` });
+
+      expect(res.status).toBe(200);
+      expect(received).toEqual([expect.objectContaining({ authorization: 'Bearer this-token' })]);
+    });
+
+    it("turns away a user host of the other instance's, sending MI nothing", async () => {
+      userRegistry.useContext('/app\nhttps://other.mi.example.com', 'https://other.mi.example.com');
+      userRegistry.add({ name: 'bob', kind: 'token', token: 'other-token' });
+
+      const res = await get(port, '/api/items', { host: `bob.localhost:${port}` });
+
+      expect(res.status).toBe(404);
+      expect(received).toEqual([]);
+    });
+
+    it("sends the main host as the original user, without the other instance's default token user", async () => {
+      userRegistry.useContext('/app\nhttps://other.mi.example.com', 'https://other.mi.example.com');
+      userRegistry.add({ name: 'bob', kind: 'token', token: 'other-token' });
+      userRegistry.setDefaultUser('bob');
+
+      await get(port, '/api/items', { host: `localhost:${port}` });
+
+      expect(received).toHaveLength(1);
+      expect(received[0].authorization).toBeUndefined();
+    });
+
+    it("sends the main host with its own cookies, without the other instance's default session user", async () => {
+      userRegistry.useContext('/app\nhttps://other.mi.example.com', 'https://other.mi.example.com');
+      userRegistry.add({ name: 'qa', kind: 'session', session: 'OTHER-SESSION', state: 'active' });
+      userRegistry.setDefaultUser('qa');
+
+      await get(port, '/api/items', { host: `localhost:${port}`, cookie: 'metric_insights_session=MINE' });
+
+      expect(received).toHaveLength(1);
+      expect(received[0].cookie).toContain('metric_insights_session=MINE');
+      expect(received[0].cookie).not.toContain('OTHER-SESSION');
     });
   });
 

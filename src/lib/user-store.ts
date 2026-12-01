@@ -14,12 +14,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { UserRegistry, getUserNameError, userRegistry } from './user-registry.js';
+import { UserRegistry, getUserNameError, userRegistry, type UserRegistryState } from './user-registry.js';
 import { checkUserToken, type TokenCheck } from './mi-identity.js';
 import type { MiAPI } from './pp.middleware.js';
 import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
 import { writeFileAtomicSync } from './helpers/atomic-file.helper.js';
+import { originalSession, type SavedOriginalSession } from './original-session.js';
+import { describeTokenSettings } from '../shared/mi-environments.js';
 
 const STORE_VERSION = 1;
 
@@ -89,9 +91,18 @@ const keptRegistries = new WeakMap<UserRegistry, string>();
  */
 const keepingListeners = new WeakMap<UserRegistry, () => void>();
 
+/**
+ * The keeping of a registry running now: a run started before it (and stopped) drops what its token
+ * checks bring back. By run, not by file: a failed switch to another MI instance (PP-4840) keeps the
+ * first file again, and the first run, still checking its tokens, would have passed for the new one,
+ * bringing back a user removed meanwhile.
+ */
+const keepingRuns = new WeakMap<UserRegistry, object>();
+
 /** Stops keeping `users` in a file. */
 function stopKeeping(users: UserRegistry): void {
   keptRegistries.delete(users);
+  keepingRuns.delete(users);
   keepingListeners.get(users)?.();
   keepingListeners.delete(users);
 }
@@ -115,6 +126,11 @@ export async function keepTokenUsers(
 
   stopKeeping(users);
   keptRegistries.set(users, file);
+
+  const run = {};
+  const current = () => keepingRuns.get(users) === run;
+
+  keepingRuns.set(users, run);
 
   const stored = readStoredUsers(file);
   // Writing starts once the stored users are back, or the first write would drop them. Users added
@@ -149,7 +165,7 @@ export async function keepTokenUsers(
   };
 
   const stopOnRemove = users.onRemove((user) => {
-    if (keptRegistries.get(users) !== file) {
+    if (!current()) {
       return;
     }
 
@@ -161,7 +177,7 @@ export async function keepTokenUsers(
   });
 
   const stopOnChange = users.onChange(() => {
-    if (keptRegistries.get(users) !== file) {
+    if (!current()) {
       return;
     }
 
@@ -182,8 +198,9 @@ export async function keepTokenUsers(
   try {
     const checks = await Promise.all(stored.map((user) => opts.checkToken(user.token)));
 
-    // The project or MI instance changed while the tokens were being checked.
-    if (keptRegistries.get(users) !== file) {
+    // The project or MI instance changed while the tokens were being checked, or this keeping was
+    // stopped and another one started, for this file too.
+    if (!current()) {
       return;
     }
 
@@ -216,7 +233,7 @@ export async function keepTokenUsers(
     restoring = false;
   }
 
-  if (changedWhileRestoring && keptRegistries.get(users) === file) {
+  if (changedWhileRestoring && current()) {
     save();
   }
 
@@ -225,18 +242,98 @@ export async function keepTokenUsers(
   }
 }
 
+type KeepingOptions = Parameters<typeof startKeepingUsers>[0];
+
+/** How the running dev server set the registry up: for {@link restoreUsersState}. */
+let keepingWith: KeepingOptions | undefined;
+
+/** The users, the login on the main host, and how they are kept: see {@link saveUsersState}. */
+export interface UsersState {
+  registry: UserRegistryState;
+  session: SavedOriginalSession;
+  keeping: KeepingOptions | undefined;
+}
+
+/**
+ * What a dev server restart in the same process (`pp-dev`) changes as it sets up, before it can
+ * still fail: another MI instance drops the users and the login of this one. Put back with
+ * {@link restoreUsersState} when the server that stays is the old one: the new instance's users would
+ * send their tokens to the old instance, and the old one's would be gone.
+ */
+export function saveUsersState(): UsersState {
+  return { registry: userRegistry.saveState(), session: originalSession.saveState(), keeping: keepingWith };
+}
+
+/**
+ * Puts back what a failed setup changed since {@link saveUsersState}, and only that: the users when it
+ * tied the registry to another project or MI instance, the login when it bound another instance or
+ * tied the users to another context, which forgets it too (the proxy binds it before the users are
+ * set up, so the login goes by either), else how the users are kept
+ * (`users.persist`, the token) and how the login is checked. Changes the running server took meanwhile
+ * (a user removed, another default user) stay.
+ */
+export function restoreUsersState(state: UsersState): void {
+  const contextChanged = userRegistry.context !== state.registry.context;
+
+  if (contextChanged) {
+    // First: the users of now must not be written to, or removed from, the other instance's file.
+    stopKeeping(userRegistry);
+    keepingWith = undefined;
+    userRegistry.restoreState(state.registry);
+  }
+
+  // A context of another project on the same instance forgets the login as well (startKeepingUsers).
+  if (contextChanged || originalSession.instance !== state.session.instance) {
+    originalSession.restoreState(state.session);
+  } else if (state.session.check) {
+    // The new server's own MiAPI checked the login.
+    originalSession.useCheck(state.session.check);
+  }
+
+  if (keepingWith === state.keeping) {
+    return;
+  }
+
+  if (state.keeping) {
+    startKeepingUsers(state.keeping);
+  } else {
+    stopKeeping(userRegistry);
+    keepingWith = undefined;
+  }
+}
+
 /**
  * Sets the shared registry up for a dev server start (Vite and Next.js): ties it to this project and
  * MI instance, which drops the users of another one (a restart with another `mi.url`), and keeps its
  * token users when `users.persist` is on.
  */
-export function startKeepingUsers(opts: { persist: boolean; miAPI: MiAPI; projectRoot: string; miUrl: string }): void {
+export function startKeepingUsers(opts: {
+  persist: boolean;
+  miAPI: MiAPI;
+  projectRoot: string;
+  miUrl: string;
+  /** The named MI environment, for where its token is set; `undefined` for the top-level settings. */
+  envName?: string;
+  /** Where the store lives; tests point it elsewhere. @default the user's home directory */
+  homeDir?: string;
+}): void {
   const context = `${path.resolve(opts.projectRoot)}\n${opts.miUrl.replace(/\/+$/, '')}`;
 
-  if (userRegistry.context !== context) {
+  keepingWith = opts;
+
+  const contextChanged = userRegistry.context !== context;
+
+  if (contextChanged) {
     // Detach the old file first: dropping the old instance's users must not empty its store.
     stopKeeping(userRegistry);
-    userRegistry.useContext(context);
+  }
+
+  // The instance with the context, also for a context set before without one.
+  userRegistry.useContext(context, opts.miUrl);
+
+  if (contextChanged) {
+    // Your MI session on localhost belongs to the old instance too.
+    originalSession.clear();
   }
 
   if (!opts.persist) {
@@ -245,10 +342,15 @@ export function startKeepingUsers(opts: { persist: boolean; miAPI: MiAPI; projec
     return;
   }
 
-  // Users can only be added with your own token, so without one there is nothing to restore.
+  // Keeping users needs your own token. Without one (a restart without it, or a regular token login)
+  // users added through your login on localhost stay in memory: a keeping started earlier stops.
   if (!opts.miAPI.personalAccessToken) {
+    stopKeeping(userRegistry);
     createLogger().warn(
-      colors.yellow('users.persist is on, but users need your own API token (mi.token or MI_ACCESS_TOKEN).'),
+      colors.yellow(
+        `users.persist is on, but keeping users needs your own API token (${describeTokenSettings(opts.envName)}). ` +
+          'Without it, users last as long as the dev server.',
+      ),
     );
 
     return;
@@ -258,6 +360,7 @@ export function startKeepingUsers(opts: { persist: boolean; miAPI: MiAPI; projec
     projectRoot: opts.projectRoot,
     miUrl: opts.miUrl,
     checkToken: (token) => checkUserToken(opts.miAPI, token),
+    homeDir: opts.homeDir,
   }).catch((error) => {
     createLogger().warn(colors.yellow(`Could not restore the saved users: ${String(error)}`));
   });

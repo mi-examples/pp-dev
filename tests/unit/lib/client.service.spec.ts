@@ -1,7 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ViteDevServer, WebSocketClient } from 'vite';
 import { ClientService } from '../../../src/lib/client.service.js';
+import {
+  getEnvSwitchFailure,
+  getPendingEnvSwitch,
+  setEnvSwitchFailure,
+  setEnvSwitchHandler,
+  setPendingEnvSwitch,
+} from '../../../src/lib/env-switch.js';
 import type { BackupAnalysis, DistService } from '../../../src/lib/dist.service.js';
 import type { MiAPI } from '../../../src/lib/pp.middleware.js';
 
@@ -482,6 +489,7 @@ describe('ClientService — sync dialogs, cancel and build errors', () => {
     answers?: boolean[];
     build?: () => unknown;
     timeoutMs?: number;
+    protectedEnvironment?: { name?: string; url: string; appId?: number };
   }) {
     const handlers = new Map<string, (...args: any[]) => any>();
     const server = {
@@ -523,12 +531,18 @@ describe('ClientService — sync dialogs, cancel and build errors', () => {
       stopped: false,
     } as unknown as DistService;
     const miAPI = {
+      personalAccessToken: 'DEV-PAT' as string | undefined,
       getAssets: vi.fn().mockResolvedValue(Buffer.from('current')),
       updateAssets: vi.fn().mockResolvedValue({ status: 'OK' }),
       validateCredentials: vi.fn().mockResolvedValue({ isValid: true }),
     } as unknown as MiAPI;
 
-    new ClientService(server, { distService, miAPI, syncActionTimeoutMs: opts.timeoutMs ?? 5_000 });
+    new ClientService(server, {
+      distService,
+      miAPI,
+      syncActionTimeoutMs: opts.timeoutMs ?? 5_000,
+      protectedEnvironment: opts.protectedEnvironment,
+    });
 
     const sync = () => handlers.get('template:sync')!({}, client) as Promise<void>;
 
@@ -551,6 +565,60 @@ describe('ClientService — sync dialogs, cancel and build errors', () => {
     // Dated now, not by the last backup (the meta's date): a backup the same as the last one is
     // not saved again, and the panel then said "Synced at" that one's date.
     expect(Date.parse((responses[0] as { syncedAt: string }).syncedAt)).toBeGreaterThanOrEqual(before);
+  });
+
+  // PP-4840 phase 2: `protected` environments.
+  describe('a protected MI environment', () => {
+    const staging = { name: 'staging', url: 'https://mi.staging.example.com/', appId: 42 };
+
+    it('asks first, naming the environment with its MI and page, and syncs once confirmed', async () => {
+      const { sync, dialogs, responses, miAPI } = setup({ protectedEnvironment: staging, answers: [true] });
+
+      await sync();
+
+      expect(dialogs).toEqual([
+        expect.objectContaining({
+          title: 'Protected MI environment',
+          content:
+            'Sync uploads the template to staging (https://mi.staging.example.com, app 42). This environment is protected: sync to it?',
+          confirmText: 'Sync to staging',
+          cancelText: 'Cancel sync',
+        }),
+      ]);
+      expect(miAPI.updateAssets).toHaveBeenCalled();
+      expect(responses).toEqual([synced]);
+    });
+
+    it('names the default environment', async () => {
+      const { sync, dialogs } = setup({
+        protectedEnvironment: { url: 'https://mi.example.com', appId: 7 },
+        answers: [false],
+      });
+
+      await sync();
+
+      expect(dialogs[0]).toMatchObject({ confirmText: 'Sync to default' });
+      expect(dialogs[0]!.content).toContain('default (https://mi.example.com, app 7)');
+    });
+
+    it.each([
+      ['declined', [false], 'Sync cancelled by user.'],
+      ['not answered', [], 'Sync cancelled: its dialog was not answered within 1 s.'],
+    ])('reads, saves and uploads nothing when %s, and claims no backup', async (_case, answers, message) => {
+      const { sync, responses, distService, miAPI } = setup({
+        protectedEnvironment: staging,
+        answers,
+        timeoutMs: 1_000,
+      });
+
+      await sync();
+
+      expect(miAPI.getAssets).not.toHaveBeenCalled();
+      expect(distService.saveBackup).not.toHaveBeenCalled();
+      expect(distService.buildNewAssets).not.toHaveBeenCalled();
+      expect(miAPI.updateAssets).not.toHaveBeenCalled();
+      expect(responses).toEqual([{ cancelled: true, message }]);
+    });
   });
 
   it('tells the panel when its dialog was not answered in time, not that the user cancelled', async () => {
@@ -821,6 +889,29 @@ describe('ClientService — sync dialogs, cancel and build errors', () => {
       expect(responses).toEqual([{ error: 'Personal access token expired', code: 'PAT_EXPIRED', refresh: true }]);
     });
 
+    // PP-4602: without a token the sync goes as your login on localhost, whichever tab started it.
+    // Review of #401: reloading the tab doesn't log in on localhost, and took the message away at once.
+    it('says to log in again on localhost, without reloading the tab, when your login there expired', async () => {
+      const { sync, responses, miAPI } = setup({});
+
+      miAPI.personalAccessToken = undefined;
+      vi.mocked(miAPI.updateAssets).mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 412'), {
+          isAxiosError: true,
+          response: { status: 412, data: { message: 'Session expired' } },
+        }),
+      );
+      await sync();
+
+      expect(responses).toEqual([
+        {
+          error: 'Your MI session on localhost ended: log in again on localhost, then sync again.',
+          code: 'SESSION_EXPIRED',
+          refresh: false,
+        },
+      ]);
+    });
+
     it('reports MI gone down during the upload as a connection error', async () => {
       const { sync, responses, miAPI } = setup({});
 
@@ -838,6 +929,174 @@ describe('ClientService — sync dialogs, cancel and build errors', () => {
           code: 'CONNECTION_ERROR',
         },
       ]);
+    });
+  });
+});
+
+// PP-4840 phase 4: the dev panel asks to restart the dev server in another MI environment.
+describe('ClientService — env:switch', () => {
+  const choices = [
+    { name: 'default', hasUrl: true, protected: false },
+    { name: 'stg70', hasUrl: true, protected: true },
+    { name: 'nourl', hasUrl: false, protected: false },
+  ];
+
+  function setup(switchTo: (name: string) => Promise<{ ok: true } | { ok: false; error: string }>) {
+    const handlers = new Map<string, (...args: any[]) => any>();
+    const broadcast = vi.fn();
+    const server = {
+      ws: {
+        on: vi.fn((event: string, handler: (...args: any[]) => any) => handlers.set(event, handler)),
+        send: broadcast,
+      },
+      config: { clientInjectionPlugin: { v7Features: false } },
+    } as unknown as ViteDevServer;
+    const client = { send: vi.fn() } as unknown as WebSocketClient & { send: ReturnType<typeof vi.fn> };
+    const handler = vi.fn(switchTo);
+
+    setEnvSwitchHandler(handler);
+
+    const service = new ClientService(server, { environments: { current: 'default', choices } });
+
+    return { handlers, broadcast, client, handler, service };
+  }
+
+  afterEach(() => {
+    setEnvSwitchHandler(undefined);
+    setEnvSwitchFailure(undefined);
+    setPendingEnvSwitch(undefined);
+  });
+
+  it('tells every tab, then asks the command to restart in the environment', async () => {
+    const { handlers, broadcast, client, handler } = setup(async () => ({ ok: true }));
+
+    await handlers.get('env:switch')!({ name: 'stg70' }, client);
+
+    expect(broadcast).toHaveBeenCalledWith('env:switching', { name: 'stg70' });
+    expect(handler).toHaveBeenCalledWith('stg70');
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
+  it('tells every tab when the restart failed and the server stays', async () => {
+    const { handlers, broadcast, client } = setup(async () => ({ ok: false, error: 'bad config' }));
+
+    await handlers.get('env:switch')!({ name: 'stg70' }, client);
+
+    expect(broadcast).toHaveBeenLastCalledWith('env:switch:failed', { name: 'stg70', error: 'bad config' });
+    // And for the tabs that ask the server: one started again after the failed restart has no
+    // WebSocket of the switch.
+    expect(getEnvSwitchFailure()).toEqual({ name: 'stg70', error: 'bad config' });
+  });
+
+  // `pp-dev next`: a switch another server process asked for, refused once a restart had stopped
+  // that one; its tabs are this server's now.
+  it('tells every tab, and those that ask, of a switch another server process asked for', () => {
+    const { broadcast, service } = setup(async () => ({ ok: true }));
+
+    service.reportEnvSwitchFailure('nourl', 'MI environment "nourl" has no URL');
+
+    expect(broadcast).toHaveBeenCalledWith('env:switch:failed', {
+      name: 'nourl',
+      error: 'MI environment "nourl" has no URL',
+    });
+    expect(getEnvSwitchFailure()).toEqual({ name: 'nourl', error: 'MI environment "nourl" has no URL' });
+  });
+
+  it('clears the failure of an earlier switch as one starts', async () => {
+    let failureMeanwhile: unknown = 'not asked';
+    const { handlers, client } = setup(async () => {
+      failureMeanwhile = getEnvSwitchFailure();
+
+      return { ok: true };
+    });
+
+    setEnvSwitchFailure({ name: 'stg70', error: 'it did not start' });
+    await handlers.get('env:switch')!({ name: 'stg70' }, client);
+
+    expect(failureMeanwhile).toBeUndefined();
+  });
+
+  it.each([
+    [{ name: 'gone' }, 'There is no MI environment "gone"'],
+    [{ name: 42 }, 'There is no MI environment 42'],
+    [{ name: 'nourl' }, 'has no URL'],
+    [{ name: 'default' }, 'already works with default'],
+  ])('refuses %j without restarting', async (data, error) => {
+    const { handlers, broadcast, client, handler } = setup(async () => ({ ok: true }));
+
+    await handlers.get('env:switch')!(data, client);
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(client.send).toHaveBeenCalledWith(
+      'env:switch:failed',
+      expect.objectContaining({ error: expect.stringContaining(error) }),
+    );
+  });
+
+  it('refuses a sync while a switch runs: the restart would end it', async () => {
+    let finishSwitch!: (result: { ok: false; error: string }) => void;
+    const { handlers, client } = setup(() => new Promise((resolve) => (finishSwitch = resolve)));
+    const switching = handlers.get('env:switch')!({ name: 'stg70' }, client);
+    const syncClient = { send: vi.fn() } as unknown as WebSocketClient & { send: ReturnType<typeof vi.fn> };
+
+    await handlers.get('template:sync')!({}, syncClient);
+
+    expect(syncClient.send).toHaveBeenCalledWith('template:sync:response', {
+      error: expect.stringContaining('switching to the MI environment stg70'),
+    });
+
+    finishSwitch({ ok: false, error: 'x' });
+    await switching;
+  });
+
+  // A switch asked of the server before a config change restarted it waits behind that restart: the
+  // new server took a sync, which the switch then ended.
+  it('refuses a sync and a switch while one asked of the server before it still waits', async () => {
+    const { handlers, client, handler } = setup(async () => ({ ok: true }));
+    const syncClient = { send: vi.fn() } as unknown as WebSocketClient & { send: ReturnType<typeof vi.fn> };
+
+    setPendingEnvSwitch('stg70');
+    await handlers.get('template:sync')!({}, syncClient);
+    await handlers.get('env:switch')!({ name: 'stg70' }, client);
+
+    expect(syncClient.send).toHaveBeenCalledWith('template:sync:response', {
+      error: expect.stringContaining('switching to the MI environment stg70'),
+    });
+    expect(client.send).toHaveBeenCalledWith(
+      'env:switch:failed',
+      expect.objectContaining({ error: 'A switch to stg70 is under way.' }),
+    );
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('marks a switch pending until it is over, and a refusal reported to it ends the mark', async () => {
+    let pendingMeanwhile: string | undefined;
+    const { handlers, client, service } = setup(async () => {
+      pendingMeanwhile = getPendingEnvSwitch();
+
+      return { ok: false, error: 'x' };
+    });
+
+    await handlers.get('env:switch')!({ name: 'stg70' }, client);
+
+    expect(pendingMeanwhile).toBe('stg70');
+    expect(getPendingEnvSwitch()).toBeUndefined();
+
+    setPendingEnvSwitch('stg70');
+    service.reportEnvSwitchFailure('stg70', 'refused after a restart');
+    expect(getPendingEnvSwitch()).toBeUndefined();
+  });
+
+  it('cannot switch when the command registered no way to restart', async () => {
+    const { handlers, broadcast, client } = setup(async () => ({ ok: true }));
+
+    setEnvSwitchHandler(undefined);
+    await handlers.get('env:switch')!({ name: 'stg70' }, client);
+
+    expect(broadcast).toHaveBeenLastCalledWith('env:switch:failed', {
+      name: 'stg70',
+      error: expect.stringContaining('cannot switch environments'),
     });
   });
 });

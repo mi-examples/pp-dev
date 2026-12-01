@@ -94,6 +94,15 @@ class AuthProvider {
   }
 
   /**
+   * Puts back a state taken with {@link getState}: a failed dev server restart for another MI
+   * environment reset it, and the server that stays is still logged in to its page (PP-4840).
+   */
+  restore(state: AuthState): void {
+    this.state = { ...state };
+    this.notifyListeners();
+  }
+
+  /**
    * Subscribe to state changes
    */
   subscribe(listener: (state: AuthState) => void): () => void {

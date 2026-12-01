@@ -10,13 +10,13 @@
   },
   "dependencies": {
     "@metricinsights/pp-dev": "file:../../metricinsights-pp-dev-latest.tgz",
-    "jquery": "^4.0.0",
-    "luxon": "^3.7.2"
+    "jquery": "4.0.0",
+    "luxon": "3.7.2"
   },
   "devDependencies": {
-    "@types/jquery": "^4.0.1",
-    "@types/luxon": "^3.7.2",
-    "typescript": "^6.0.3",
-    "vite": "^8.3.4"
+    "@types/jquery": "4.0.1",
+    "@types/luxon": "3.7.6",
+    "typescript": "6.0.3",
+    "vite": "8.3.4"
   }
 }

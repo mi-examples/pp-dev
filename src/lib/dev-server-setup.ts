@@ -12,6 +12,9 @@ import { registerVariablesEditorRoutes } from './variables-editor.js';
 import { registerUserRoutes } from './user-routes.js';
 import { registerLoginRoute } from './login-route.js';
 import { startKeepingUsers } from './user-store.js';
+import type { ProtectedEnvironment } from './protected-environment.js';
+import { registerEnvironmentRoute } from './environment-route.js';
+import { DEFAULT_ENV_NAME, type EnvironmentChoice } from './pp-dev-config.js';
 import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
 
@@ -35,7 +38,8 @@ export function getMiAPIOptions(
     templateLess: settings.templateLess,
     disableSSLValidation: settings.disableSSLValidation,
     v7Features: settings.v7Features,
-    personalAccessToken: settings.personalAccessToken ?? process.env.MI_ACCESS_TOKEN,
+    // As the config resolved it: a named environment never falls back to `MI_ACCESS_TOKEN`.
+    personalAccessToken: settings.personalAccessToken,
   };
 }
 
@@ -74,6 +78,17 @@ export interface SyncAndUsersOptions {
   persistUsers: boolean;
   projectRoot: string;
   miUrl: string;
+  /** The named MI environment; `undefined` for the top-level settings. */
+  envName?: string;
+  /** The page's id on that MI instance, for the confirmation of a protected environment. */
+  appId?: number;
+  /**
+   * Sync and Variables Editor saves ask for a confirmation (`mi.protected`, `envs.<name>.protected`).
+   * Required, so a dev server that leaves it out doesn't build: that would switch the protection off.
+   */
+  envProtected: boolean;
+  /** The environments the dev panel offers to switch to (PP-4840 phase 4). */
+  environments: EnvironmentChoice[];
 }
 
 /**
@@ -82,13 +97,28 @@ export interface SyncAndUsersOptions {
  * disposes of when it stops or restarts.
  */
 export function startSyncAndUsers(opts: SyncAndUsersOptions): ClientService {
-  const { distService, miAPI, persistUsers, projectRoot, miUrl } = opts;
-  const clientService = new ClientService(opts.server, { distService, miAPI });
+  const { distService, miAPI, persistUsers, projectRoot, miUrl, envName } = opts;
+  const protectedEnvironment: ProtectedEnvironment | undefined = opts.envProtected
+    ? { name: envName, url: miUrl, appId: opts.appId }
+    : undefined;
+  const current = envName ?? DEFAULT_ENV_NAME;
+  const clientService = new ClientService(opts.server, {
+    distService,
+    miAPI,
+    protectedEnvironment,
+    environments: { current, choices: opts.environments },
+  });
 
-  registerLoginRoute(opts.internalServer, { miAPI, persistUsers, projectRoot, miUrl });
-  registerVariablesEditorRoutes(opts.internalServer, { distService, miAPI });
-  registerUserRoutes(opts.internalServer, { miAPI });
-  startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl });
+  registerLoginRoute(opts.internalServer, { miAPI, persistUsers, projectRoot, miUrl, envName });
+  registerEnvironmentRoute(opts.internalServer, { current, environments: opts.environments });
+  registerVariablesEditorRoutes(opts.internalServer, {
+    distService,
+    miAPI,
+    protectedEnvironment,
+    environment: { name: envName, url: miUrl, appId: opts.appId },
+  });
+  registerUserRoutes(opts.internalServer, { miAPI, envName, miUrl });
+  startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
 
   return clientService;
 }

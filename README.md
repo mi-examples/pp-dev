@@ -72,6 +72,16 @@ Create a configuration file named `pp-dev.config` with one of these extensions:
 
 Alternatively, you can define configuration in your `package.json` using the `pp-dev` key.
 
+To use a config of another name or in another place, pass it with `--pp-config <file>` (relative to
+the current directory; `.ts`, `.cts`, `.mts`, `.js`, `.cjs`, `.mjs` or `.json`). It replaces the
+`pp-dev.config.*` in the root and `package.json`'s `pp-dev`, and must exist. `--pp-config` sets the
+`PP_DEV_CONFIG` variable, so the Next.js server process, the build a sync runs and `withPPDev()` in
+`next.config` load the same file, and a change to it restarts the dev server.
+
+```bash
+pp-dev --pp-config configs/pp-dev.staging.config.ts
+```
+
 ### Configuration Examples
 
 #### TypeScript (recommended)
@@ -154,6 +164,7 @@ module.exports = defineConfig({
 | ------------ | ---------------------------------- | --------------------- | --------------------------------------------------------------- |
 | `url`        | `string`                           | —                     | URL of the Metric Insights instance                             |
 | `token`      | `string`                           | `MI_ACCESS_TOKEN` env | Personal access token for authentication                        |
+| `protected`  | `boolean`                          | `false`               | Sync and Variables Editor saves ask first (see `envs` below)    |
 | `mode`       | `'standalone' \| 'embedding'`      | `'standalone'`        | Standalone hides the MI navigation; embedding keeps it          |
 | `include`    | `'top-bar' \| 'shared-components'` | —                     | Bundle MI top-bar assets into the build (requires `standalone`) |
 | `apiVersion` | `6 \| 7`                           | `7`                   | MI API version to target                                        |
@@ -259,26 +270,126 @@ export default defineConfig({
 });
 ```
 
+### `envs` — Several MI environments
+
+A page is often developed against more than one MI instance (a dev instance, a staging or customer
+one). Name each one in `envs` and choose it when you start pp-dev. The top-level `mi` and `app`
+settings are the `default` environment, so a config without `envs` works as before.
+
+| Field                   | Type      | Default                  | Description                                                                   |
+| ----------------------- | --------- | ------------------------ | ----------------------------------------------------------------------------- |
+| `envs.<name>.url`       | `string`  | `MI_BACKEND_URL_<NAME>`  | URL of that environment's MI instance. Required (here or in the variable)     |
+| `envs.<name>.appId`     | `number`  | `app.id`                 | The page's ID on that instance                                                |
+| `envs.<name>.token`     | `string`  | `MI_ACCESS_TOKEN_<NAME>` | Personal access token there. Never `mi.token` or `MI_ACCESS_TOKEN`: see below |
+| `envs.<name>.protected` | `boolean` | `mi.protected`           | Sync and Variables Editor saves ask first: see below                          |
+| `defaultEnv`            | `string`  | `'default'`              | The environment used when neither `--env` nor `MI_ENV` names one              |
+
+```ts
+export default defineConfig({
+  mi: { url: 'https://dev.mi.example.com' }, // the default environment
+  app: { id: 7 },
+  envs: {
+    staging: { url: 'https://staging.mi.example.com', appId: 42 },
+    customer: { appId: 9, protected: true }, // its URL in MI_BACKEND_URL_CUSTOMER, out of git
+  },
+});
+```
+
+```bash
+# .env.local (not in git)
+MI_ACCESS_TOKEN=...          # the default environment
+MI_ACCESS_TOKEN_STAGING=...
+MI_ACCESS_TOKEN_CUSTOMER=...
+MI_BACKEND_URL_CUSTOMER=https://mi.customer.example.com
+```
+
+```bash
+pp-dev --env staging          # or MI_ENV=staging, in the shell or in .env.local
+pp-dev next --env customer
+pp-dev build --changelog --env staging
+```
+
+- **Choosing.** `--env <name>` wins, then `MI_ENV` (from the shell, then from the `.env` files),
+  then `defaultEnv`, then `default`. `--env` sets `MI_ENV`, so the Next.js server process and the
+  build a sync runs use the same environment. A name that isn't defined stops pp-dev with the list of
+  defined ones: it never falls back to `default`, which is another MI instance.
+- **Names.** Letters, digits, `-` and `_`, starting with a letter or digit. In the variables, the name
+  is in upper case and anything other than a letter or digit is `_` (`staging-eu` →
+  `MI_ACCESS_TOKEN_STAGING_EU`). Two names that give the same variables, and `envs.default`, are
+  refused.
+- **URLs.** A named environment needs its own URL, even for another page on the default instance
+  (give it the same URL as `mi.url`). Choosing one without a URL stops pp-dev: a URL left out of
+  `.env.local` would otherwise point the environment, and a sync from it, at the default MI. Any
+  other environment without a URL gets a warning at startup.
+- **Tokens.** A named environment takes only its own token. Without one, pp-dev doesn't send the
+  default environment's token to another instance: log in to MI on `localhost` instead.
+- **Kept apart.** Switching environments drops the proxy cache and the page data (a `pp-dev`
+  restart runs in the same process). A named environment keeps its sync backups in
+  `<sync.backupsDir>/<name>/`, so `pp-dev build --changelog --env <name>` compares the build with
+  that environment's latest backup; the default one's stay in `sync.backupsDir`. The users you add
+  belong to the MI instance: two environments on one instance share them, saved ones included.
+- **Protected.** In an environment with `protected: true`, the writes to MI you start ask first,
+  naming the environment with its MI URL and page: **Sync** (before anything is read from MI or
+  backed up) and saving values in the **Variables Editor**. The question names the environment the
+  dev server works with now, not the one the tab was opened with: a save confirmed for one is asked
+  again after a restart into another. A named environment without a setting of its own takes
+  `mi.protected`, so `protected: false` leaves a test instance unprotected under a protected default.
+  Saving the variables schema writes only `public/__template_variables.json` and doesn't ask, nor
+  does the `[DEV PAGE. DO NOT DELETE]` page pp-dev creates once for a template with `mi.apiVersion: 6`.
+- **The dev panel** names the environment in use (none for `default`), next to Sync and next to
+  you in the Users popover.
+- **Switching from the dev panel.** With more than one environment in the config, the panel's
+  environment is a list (one without a URL can't be chosen). A choice, once confirmed, restarts the
+  dev server in it, as a config change does, and every tab of the server reloads once it is up. The
+  choice lasts until pp-dev stops and wins over `--env`, `MI_ENV` and `defaultEnv`; no file is
+  written, so the next start goes by them again. There is no switch while a sync runs, and a config
+  the restart refuses keeps the running server, which the panel says (a server that didn't start
+  in the choice is started again in the environment it had). A Variables Editor tab left open
+  across a switch can't save: the values it holds are the other environment's, so reload it. The
+  panel comes with an MI backend: a page whose default environment has no URL (`mi.url`) has no
+  panel to switch from, so start it in a named one with `--env`.
+- **Logins.** Browsers keep cookies by host, not by port, so the proxy keeps the MI session of each
+  instance of a project under a name of its own on `localhost`: the project's default instance's
+  (`mi.url`) as MI names it, `metric_insights_session`, so existing logins stay; another instance's
+  as `metric_insights_session__<host>` (`staging.mi.example.com` →
+  `metric_insights_session__staging.mi.example.com`). Within a project, a login on one instance
+  survives a switch to another and back, MI never gets another instance's session, two dev servers on
+  different environments of it run side by side, and environments on one instance share the login.
+  - The plain name is each project's **default** instance: two projects whose `mi.url` are different
+    instances (or a change of `mi.url`) still share it, as before.
+  - A login made on another instance than the default one before this version is under the plain
+    name: log in there once more.
+
 ### Validation
 
 pp-dev validates your config at startup and reports problems clearly:
 
-| Condition                                                                 | Behaviour |
-| ------------------------------------------------------------------------- | --------- |
-| `mi.include` set + `mi.mode !== 'standalone'`                             | error     |
-| `mi.url` missing + `mi.mode === 'embedding'` or `app.type === 'template'` | error     |
-| `mi.url` missing + `mi.mode === 'standalone'` + `app.type === 'page'`     | warning   |
-| `app.type === 'template'` without `app.id`                                | error     |
-| `app.type === 'page'` + `mi.mode === 'standalone'` without `app.id`       | error     |
-| `app.name` missing and no `package.json#name`                             | error     |
-| `devPanel.position` not one of the four corners                           | error     |
-| `server.allowedHosts` neither a list of host names nor `true`             | error     |
+| Condition                                                                      | Behaviour |
+| ------------------------------------------------------------------------------ | --------- |
+| `mi.include` set + `mi.mode !== 'standalone'`                                  | error     |
+| `mi.url` missing + `mi.mode === 'embedding'` or `app.type === 'template'`      | error     |
+| `mi.url` missing + `mi.mode === 'standalone'` + `app.type === 'page'`          | warning   |
+| `app.type === 'template'` without `app.id`                                     | error     |
+| `app.type === 'page'` + `mi.mode === 'standalone'` without `app.id`            | error     |
+| `app.name` missing and no `package.json#name`                                  | error     |
+| `devPanel.position` not one of the four corners                                | error     |
+| `server.allowedHosts` neither a list of host names nor `true`                  | error     |
+| `--env` / `MI_ENV` / `defaultEnv` naming an environment not in `envs`          | error     |
+| `envs.default`, an invalid name, or two names with the same variables          | error     |
+| The environment in use has no URL (`envs.<name>.url`, `MI_BACKEND_URL_<NAME>`) | error     |
+| Another environment in `envs` has no URL                                       | warning   |
+| `mi.protected` or `envs.<name>.protected` neither `true` nor `false`           | error     |
 
 ### Environment Variables
 
 | Variable                       | Description                                                                       |
 | ------------------------------ | --------------------------------------------------------------------------------- |
 | `MI_ACCESS_TOKEN`              | Default value for `mi.token` when not set in config                               |
+| `MI_BACKEND_URL`               | Default value for `mi.url` when not set in config                                 |
+| `MI_ENV`                       | The MI environment to use (`envs`); `--env` sets it                               |
+| `PP_DEV_CONFIG`                | The pp-dev config file to use; `--pp-config` sets it                              |
+| `MI_ACCESS_TOKEN_<NAME>`       | Token of the environment `<name>` when `envs.<name>.token` isn't set              |
+| `MI_BACKEND_URL_<NAME>`        | URL of the environment `<name>` when `envs.<name>.url` isn't set                  |
 | `PP_DEV_DIST_ZIP`              | `true`/`false` — override `build.zip` for `pp-dev build` / `pp-dev next-build`    |
 | `PP_DEV_DIST_ZIP_DIR`          | Override the ZIP output directory (`build.zip.outDir`)                            |
 | `PP_DEV_DIST_ZIP_FILENAME`     | Override the ZIP file name (`build.zip.fileName`)                                 |
@@ -343,13 +454,15 @@ The command detects flat 0.x configs and legacy `pp-watch.config.*` files, conve
 
 ### Global Options
 
-| Option                   | Description                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------ |
-| `-c, --config <file>`    | Path to configuration file (default: `pp-dev.config.js`)                       |
-| `--base <path>`          | Public base path (default: `/`)                                                |
-| `-l, --logLevel <level>` | Log level: `info`, `warn`, `error`, `silent` (default: `info`)                 |
-| `--clearScreen`          | Clear screen before logging                                                    |
-| `--mode <mode>`          | Environment mode: `development`, `production`, `test` (default: `development`) |
+| Option                   | Description                                                                                                                              |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `-c, --config <file>`    | Path to configuration file (default: `pp-dev.config.js`)                                                                                 |
+| `--base <path>`          | Public base path (default: `/`)                                                                                                          |
+| `-l, --logLevel <level>` | Log level: `info`, `warn`, `error`, `silent` (default: `info`)                                                                           |
+| `--clearScreen`          | Clear screen before logging                                                                                                              |
+| `--mode <mode>`          | Environment mode: `development`, `production`, `test` (default: `development`)                                                           |
+| `--env <name>`           | MI environment from `envs` (sets `MI_ENV`; see [`envs`](#envs--several-mi-environments))                                                 |
+| `--pp-config <file>`     | pp-dev config file to use instead of `pp-dev.config.*` in the root (sets `PP_DEV_CONFIG`; see [Configuration File](#configuration-file)) |
 
 ### Development Server
 
@@ -575,6 +688,10 @@ The panel can be anchored to any of the four screen corners (default: bottom-rig
 
 The minimize arrow, the panel's shadow, rounded corner and slide direction all mirror automatically for left/top placements. Sync notification popups stack from the screen edge opposite the panel so they never cover it.
 
+### Narrow screens
+
+The panel is never wider than the screen. When its items don't fit (a narrow window, a long backend URL, the [environment list](#envs--several-mi-environments)), the labels and long values make way for icons, whose tooltips name them: the environment, the backend URL (a globe linking to it), the template mode (green or red) and the App ID. What still doesn't fit scrolls sideways, with the mouse wheel too; the Sync, Users and settings buttons stay in view. A wider window brings the labels back.
+
 ### Auto-hide
 
 Toggle **Auto-hide** in the settings popover (or set `devPanel.autoHide: true`). The panel slides behind the nearest screen edge leaving a 4px accent strip; hovering the strip for ~300 ms slides it out, and it hides again ~500 ms after the pointer leaves. Keyboard focus inside the panel keeps it revealed. While auto-hide is active the minimize arrow acts as a **pin** button that returns the panel to normal mode.
@@ -651,7 +768,12 @@ Every saved user gets its own host: `<name>.localhost:<port>`. The browser sends
 
 ### Requirements
 
-- **Your own API token** (`mi.token` or `MI_ACCESS_TOKEN`): the dev panel works as you through it. Without it the popover explains why users can't be added.
+- **You, known to MI**: the dev panel works as you on every host, so pp-dev needs one of
+  - **your own API token** (`mi.token` or `MI_ACCESS_TOKEN`), or
+  - **your login on `localhost`** with your username and password, without a token. pp-dev keeps that MI session in memory (never on disk) and sends the dev panel's MI calls with it from any host. Logging in on `localhost` as another MI user makes that user the one the dev panel works as. When MI ends the session (or you log out on `localhost`), the popover says so and users can't be added until you log in on `localhost` again; a saved user's tab then asks you to do that instead of loading the page.
+
+  Without either, the popover explains why users can't be added.
+
 - **The dev server opened on `localhost`**: hosts like `<name>.localhost` don't exist on an IP address or a custom domain; there pp-dev works as before, without users.
 
 ### Adding users
@@ -669,7 +791,7 @@ Logging out on a user's host ends that user's MI session (or token) as it would 
 
 ### Keeping users between runs
 
-Users live as long as the dev server. With `users: { persist: true }` the users added with an API token are kept in `~/.pp-dev/users/<hash>.json` — one file per project and MI instance, outside the project so it never ends up in git or a build. The tokens are stored as plain text: on macOS and Linux the file is readable by you only (mode `0600`); Windows ignores file modes, so there it is as private as your user profile folder (by default readable by you, administrators and the system). Two dev servers on the same project and MI instance share the file: each keeps the users the other added. Passwords and MI sessions are never written. On start, every kept token is checked with MI again; one MI turns down shows as _API token turned down by MI_.
+Users live as long as the dev server. With `users: { persist: true }` the users added with an API token are kept in `~/.pp-dev/users/<hash>.json` — one file per project and MI instance, outside the project so it never ends up in git or a build. The tokens are stored as plain text: on macOS and Linux the file is readable by you only (mode `0600`); Windows ignores file modes, so there it is as private as your user profile folder (by default readable by you, administrators and the system). Two dev servers on the same project and MI instance share the file: each keeps the users the other added. Passwords and MI sessions are never written. On start, every kept token is checked with MI again; one MI turns down shows as _API token turned down by MI_. Keeping users needs your own API token: with only a login on `localhost`, users last as long as the dev server.
 
 ```typescript
 // pp-dev.config.ts
@@ -684,13 +806,13 @@ export default defineConfig({
 
 The popover uses a small JSON API:
 
-| Method   | Path                  | Description                                                                                                     |
-| -------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/@api/users`         | The users (name, kind, state, MI user, `origin`, `loginUrl`), the default user, and whether users are available |
-| `POST`   | `/@api/users`         | Add a user: `{ "name", "token" }`, or `{ "name", "kind": "session" }` to log in with a password                 |
-| `PUT`    | `/@api/users/default` | Make a user the default: `{ "name" }`, or `{ "name": null }` for you                                            |
-| `PATCH`  | `/@api/users/:name`   | Edit a user added with an API token: `{ "name" }` to rename it, `{ "token" }` to replace its token              |
-| `DELETE` | `/@api/users/:name`   | Remove a user                                                                                                   |
+| Method   | Path                  | Description                                                                                                                                                                                                                                                  |
+| -------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET`    | `/@api/users`         | The users (name, kind, state, MI user, `origin`, `loginUrl`), the default user, whether users are available, and `original`: who the dev panel works as (`{ "kind": "token" }`, or `{ "kind": "session", "state", "miUser" }` for your login on `localhost`) |
+| `POST`   | `/@api/users`         | Add a user: `{ "name", "token" }`, or `{ "name", "kind": "session" }` to log in with a password                                                                                                                                                              |
+| `PUT`    | `/@api/users/default` | Make a user the default: `{ "name" }`, or `{ "name": null }` for you                                                                                                                                                                                         |
+| `PATCH`  | `/@api/users/:name`   | Edit a user added with an API token: `{ "name" }` to rename it, `{ "token" }` to replace its token                                                                                                                                                           |
+| `DELETE` | `/@api/users/:name`   | Remove a user                                                                                                                                                                                                                                                |
 
 Tokens and MI sessions are never sent back.
 

@@ -8,6 +8,9 @@ import { ServerResponse } from 'http';
 import { MI_SESSION_COOKIE, getRequestCookie, getSetCookieValue } from './helpers/cookie.helper.js';
 import { cutUrlParams } from './helpers/url.helper.js';
 import { RequestUser, UserRegistry, getUserNameFromHost, userRegistry } from './user-registry.js';
+import { originalSession } from './original-session.js';
+import { getMiSetCookie } from './session-cookie.middleware.js';
+import { authProvider } from './auth.provider.js';
 
 type NextHandleFunction = Connect.NextHandleFunction;
 
@@ -16,6 +19,8 @@ export interface CacheItem {
   content: Buffer;
   timestamp: number;
   size: number;
+  /** The MI environment it was cached from (see {@link useMiEnvironment}). */
+  environment?: string;
 }
 
 export interface ProxyCacheOpts {
@@ -26,6 +31,12 @@ export interface ProxyCacheOpts {
   maxItems?: number; // Maximum number of cache items
   /** Saved users; each one gets its own cache entries. @default the shared {@link userRegistry} */
   users?: UserRegistry;
+  /**
+   * The MI environment this server works with, as {@link useMiEnvironment} returned it. Only its
+   * entries are served: a restart's old server answers requests until it closes, after the new one
+   * dropped the cache, and what it caches then is the old environment's.
+   */
+  environment?: string;
 }
 
 declare module 'vite' {
@@ -200,6 +211,51 @@ export function invalidateProxyCache(reason: string): void {
   createLogger().info(colors.blue(`Proxy cache cleared: ${reason}`));
 }
 
+/** The MI environment the cached responses came from (see {@link useMiEnvironment}). */
+let cachedEnvironment: string | undefined;
+
+/**
+ * Tells the cache which MI environment the dev server now works with (its name, MI's URL and the
+ * page's id), on every start. A restart of the Vite dev server runs in the same process, so what the
+ * previous environment cached, the page data included, would still be served: it is dropped.
+ */
+export function useMiEnvironment(environment: { name?: string; url: string; appId?: number }): string {
+  const identity = [environment.name ?? '', environment.url.replace(/\/+$/, ''), environment.appId ?? ''].join('\n');
+
+  if (cachedEnvironment !== undefined && cachedEnvironment !== identity) {
+    invalidateProxyCache(`the MI environment changed to ${environment.name ?? 'default'} (${environment.url})`);
+    // The page login was the previous environment's: without this, the `/home` MI sends to after a
+    // login went to MI's home instead of the page.
+    authProvider.reset();
+  }
+
+  cachedEnvironment = identity;
+
+  return identity;
+}
+
+/** The MI environment the proxy cache holds responses of, as {@link useMiEnvironment} set it. */
+export function getMiEnvironment(): string | undefined {
+  return cachedEnvironment;
+}
+
+/**
+ * Puts back the environment a failed dev server restart replaced (`pp-dev`): what was cached since
+ * is dropped, as on any change, or a later switch to that environment would serve this one's.
+ */
+export function restoreMiEnvironment(identity: string | undefined): void {
+  if (cachedEnvironment !== identity) {
+    invalidateProxyCache('the dev server stays in its MI environment');
+  }
+
+  cachedEnvironment = identity;
+}
+
+// The original user's login on localhost (PP-4602) starting, turning into another MI user's or
+// ending drops what was cached for it, the page data included, whether or not the proxy cache is on:
+// an ended login noticed through a dev panel call sends no new session to the browser.
+originalSession.onChange(() => invalidateProxyCache('your MI login on localhost changed or ended'));
+
 /** Registries whose removed users already have their cache dropped. */
 const watchedRegistries = new WeakSet<UserRegistry>();
 
@@ -255,7 +311,9 @@ function getIdentityChange(req: Connect.IncomingMessage, res: ServerResponse, us
     return changed ? 'personal access token changed' : undefined;
   }
 
-  const newSession = getSetCookieValue(res.getHeader('set-cookie'), MI_SESSION_COOKIE);
+  // Under MI's name: this runs once the response finished, after a session cookie of another
+  // instance than the default one went to the browser renamed.
+  const newSession = getSetCookieValue(getMiSetCookie(res), MI_SESSION_COOKIE);
 
   return newSession !== undefined && newSession !== getRequestCookie(req.headers.cookie, MI_SESSION_COOKIE)
     ? 'MI session changed'
@@ -366,6 +424,7 @@ export function initProxyCache(opts: ProxyCacheOpts): NextHandleFunction {
     maxSize = DEFAULT_MAX_SIZE,
     maxItems = DEFAULT_MAX_ITEMS,
     users = userRegistry,
+    environment,
   } = opts;
 
   const logger = createLogger();
@@ -415,7 +474,7 @@ export function initProxyCache(opts: ProxyCacheOpts): NextHandleFunction {
     // Check cache for existing item
     const cacheItem = cache.get(cacheKey);
 
-    if (cacheItem) {
+    if (cacheItem && cacheItem.environment === environment) {
       logger.info(
         `${colors.blue('Proxies request:')} ${colors.green(req.method)} ${url} -> ${colors.blue('Cache')} ${cacheKey}`,
       );
@@ -571,6 +630,7 @@ export function initProxyCache(opts: ProxyCacheOpts): NextHandleFunction {
             content: finalBuffer,
             timestamp: Date.now(),
             size: responseSize,
+            environment,
           };
 
           cache.put(cacheKey, cacheItem, ttl);

@@ -1,9 +1,15 @@
 import type { Application, Request, Response } from 'express';
 import type { MiAPI } from './pp.middleware.js';
 import { SavedUser, UserRegistry, getUserNameError, getUserOrigin, userRegistry } from './user-registry.js';
-import { checkUserToken } from './mi-identity.js';
+import { type MiUser, checkUserToken } from './mi-identity.js';
+import {
+  OriginalSession,
+  type OriginalSessionState,
+  originalSession as sharedOriginalSession,
+} from './original-session.js';
 import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
+import { describeTokenSettings } from '../shared/mi-environments.js';
 
 /**
  * Saved users (PP-4592): `GET` lists them, `POST` adds one (by API token, or a session user that
@@ -13,7 +19,16 @@ export const USERS_API_PATH = '/@api/users';
 
 interface UserRoutesDeps {
   miAPI: MiAPI;
+  /** The named MI environment the dev server works with; `undefined` for the top-level settings. */
+  envName?: string;
   users?: UserRegistry;
+  /**
+   * The MI instance's URL: once a dev server for another instance has set the users up (a switch,
+   * PP-4840), this one, still answering for a moment, changes none of them.
+   */
+  miUrl?: string;
+  /** The main host's MI session, the original user's without a token. @default the shared one */
+  originalSession?: OriginalSession;
 }
 
 const routeStates = new WeakMap<Application, { deps: UserRoutesDeps }>();
@@ -44,6 +59,31 @@ function toPublicUser(user: SavedUser, req: Request): PublicUser {
   };
 }
 
+/**
+ * The original user, the one the dev panel works as (never its token or MI session): `token` with an
+ * API token, otherwise `session`, whoever is logged in on localhost (PP-4602), with its state.
+ */
+export type PublicOriginal = { kind: 'token' } | { kind: 'session'; state: OriginalSessionState; miUser?: MiUser };
+
+function toPublicOriginal(miAPI: MiAPI, session: OriginalSession): PublicOriginal {
+  if (miAPI.personalAccessToken) {
+    return { kind: 'token' };
+  }
+
+  return { kind: 'session', state: session.state, ...(session.miUser ? { miUser: session.miUser } : {}) };
+}
+
+/** Why there is no original user to add users with, or `undefined` if there is one. */
+function getOriginalUserMissing(miAPI: MiAPI, session: OriginalSession, envName?: string): string | undefined {
+  if (miAPI.personalAccessToken || session.session) {
+    return undefined;
+  }
+
+  return session.state === 'expired'
+    ? 'Your MI session on localhost ended: log in again on localhost.'
+    : `Adding users needs you logged in to MI on localhost, or your own API token (${describeTokenSettings(envName)}).`;
+}
+
 function sendError(res: Response, status: number, code: string, error: string) {
   res.status(status).json({ error, code });
 }
@@ -64,12 +104,39 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   const logger = createLogger();
   const getUsers = () => current.deps.users ?? userRegistry;
 
+  const getOriginalSession = () => current.deps.originalSession ?? sharedOriginalSession;
+
+  /**
+   * Answers a change to the users with a 409 while they are another MI instance's: a user added here
+   * would have its token checked with this instance, and be kept in the other one's file.
+   */
+  const refusedForAnotherInstance = (res: Response): boolean => {
+    const { miUrl } = current.deps;
+
+    if (miUrl === undefined || getUsers().isOf(miUrl)) {
+      return false;
+    }
+
+    sendError(
+      res,
+      409,
+      'MI_INSTANCE_CHANGED',
+      'The dev server works with another MI instance now: reload the page and try again.',
+    );
+
+    return true;
+  };
+
   app.get(USERS_API_PATH, (req, res) => {
     const users = getUsers();
+    const { miAPI, envName } = current.deps;
 
     res.json({
-      // Users can only be added with the original user's own token (the dev panel's user).
-      available: Boolean(current.deps.miAPI.personalAccessToken),
+      // Users can only be added while the original user (the dev panel's) is known.
+      available: !getOriginalUserMissing(miAPI, getOriginalSession()),
+      original: toPublicOriginal(miAPI, getOriginalSession()),
+      // The named MI environment, shown next to the original user; left out for the top-level one.
+      ...(envName ? { environment: envName } : {}),
       users: users.list().map((user) => toPublicUser(user, req)),
       defaultUser: users.defaultUser?.name ?? null,
     });
@@ -77,6 +144,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
 
   // `{ name }` makes a saved user the main host's default user; `{ name: null }` the original user again.
   app.put(`${USERS_API_PATH}/default`, (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const users = getUsers();
     const name = (req.body ?? {}).name as unknown;
 
@@ -106,6 +177,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   });
 
   app.post(USERS_API_PATH, async (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const { miAPI } = current.deps;
     const users = getUsers();
     const body = (req.body ?? {}) as { name?: unknown; token?: unknown; kind?: unknown };
@@ -119,14 +194,11 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
       return;
     }
 
-    // The dev panel always works as the original user, which multi-user mode needs a token for.
-    if (!miAPI.personalAccessToken) {
-      sendError(
-        res,
-        409,
-        'ORIGINAL_TOKEN_REQUIRED',
-        'Adding users needs your own API token: set mi.token or MI_ACCESS_TOKEN.',
-      );
+    // The dev panel always works as the original user: your API token, or your login on localhost.
+    const originalMissing = getOriginalUserMissing(miAPI, getOriginalSession(), current.deps.envName);
+
+    if (originalMissing) {
+      sendError(res, 409, 'ORIGINAL_USER_REQUIRED', originalMissing);
 
       return;
     }
@@ -211,6 +283,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   // replaces its API token; a token left out or empty keeps the current one. A session user can't be
   // edited: its MI session lives in its host's cookies, which a new host doesn't get.
   app.patch(`${USERS_API_PATH}/:name`, async (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const { miAPI } = current.deps;
     const users = getUsers();
     const name = String(req.params.name);
@@ -314,6 +390,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   });
 
   app.delete(`${USERS_API_PATH}/:name`, (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const name = String(req.params.name);
 
     if (!getUsers().remove(name)) {

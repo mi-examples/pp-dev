@@ -5,6 +5,9 @@ updates:
     target-branch: 'develop'
     schedule:
       interval: 'daily'
+    # Versions are pinned (.npmrc save-exact): an update moves the pinned version to the new one.
+    # The default for a library (`auto`) would widen it into a range.
+    versioning-strategy: 'increase'
     groups:
       # The @vitest/* packages require the exact same vitest version, so they
       # have to be updated together with vitest in one pull request.

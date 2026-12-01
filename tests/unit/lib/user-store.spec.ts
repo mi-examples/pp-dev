@@ -2,10 +2,19 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { getUserStorePath, keepTokenUsers, readStoredUsers, writeStoredUsers } from '../../../src/lib/user-store.js';
-import { UserRegistry } from '../../../src/lib/user-registry.js';
+import {
+  getUserStorePath,
+  keepTokenUsers,
+  readStoredUsers,
+  restoreUsersState,
+  saveUsersState,
+  startKeepingUsers,
+  writeStoredUsers,
+} from '../../../src/lib/user-store.js';
+import { UserRegistry, userRegistry } from '../../../src/lib/user-registry.js';
 import { checkUserToken, type TokenCheck } from '../../../src/lib/mi-identity.js';
 import type { MiAPI } from '../../../src/lib/pp.middleware.js';
+import { createLogger } from '../../../src/lib/logger.js';
 
 /** PP-4600: token users kept between dev server runs, in a file in the home directory. */
 
@@ -289,6 +298,39 @@ describe('keepTokenUsers', () => {
     expect(afterFirst).toBe(2);
     expect(active).toBe(2);
   });
+
+  // PP-4840: a failed switch to another MI instance keeps this file again. The first keeping, still
+  // checking its tokens, passed for the new one (same file) and brought back a user removed meanwhile.
+  it('drops what a stopped keeping brings back, though the same file is kept again', async () => {
+    writeStoredUsers(file, [{ name: 'alice', token: 'alice-token' }], {
+      project: path.resolve('/work/app'),
+      miUrl: MI_URL,
+    });
+
+    let answer!: (check: TokenCheck) => void;
+
+    checkToken.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+
+    const first = keep();
+
+    // Another MI instance, then this one again: the switch failed.
+    await keepTokenUsers(users, {
+      projectRoot: '/work/app',
+      miUrl: 'https://other.example.com',
+      checkToken,
+      homeDir: home,
+    });
+    await keep();
+
+    expect(users.get('alice')).toBeDefined();
+
+    users.remove('alice');
+    answer({ ok: true, miUser: { id: 1, username: 'alice@example.com' } });
+    await first;
+
+    expect(users.get('alice')).toBeUndefined();
+    expect(storedNames()).toEqual([]);
+  });
 });
 
 describe('keepTokenUsers while MI is in maintenance', () => {
@@ -315,6 +357,92 @@ describe('keepTokenUsers while MI is in maintenance', () => {
       expect(users.get('viewer')?.miUser).toBeUndefined();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// Review of #401: a dev server restarted without your own token (or a regular token login) went on
+// writing the users added through your login on localhost to disk.
+describe('startKeepingUsers without your own token', () => {
+  let home: string;
+  let projectRoot: string;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-dev-users-'));
+    projectRoot = path.join(home, 'app');
+  });
+
+  afterEach(() => {
+    startKeepingUsers({ persist: false, miAPI: {} as MiAPI, projectRoot, miUrl: MI_URL, homeDir: home });
+    userRegistry.clear();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('stops keeping the users a start with a token kept', async () => {
+    const miAPI = {
+      personalAccessToken: 'DEV-PAT' as string | undefined,
+      get: vi.fn(async () => ({ data: { user: { user_id: 42, username: 'viewer' } } })),
+    };
+    const start = () =>
+      startKeepingUsers({ persist: true, miAPI: miAPI as unknown as MiAPI, projectRoot, miUrl: MI_URL, homeDir: home });
+    const file = getUserStorePath(projectRoot, MI_URL, home);
+
+    start();
+    userRegistry.add({ name: 'viewer', kind: 'token', token: 'viewer-token' });
+    await vi.waitFor(() => expect(readStoredUsers(file).map((user) => user.name)).toEqual(['viewer']));
+
+    // The same project and MI instance again, without the token.
+    miAPI.personalAccessToken = undefined;
+    start();
+    userRegistry.add({ name: 'admin', kind: 'token', token: 'admin-token' });
+
+    expect(readStoredUsers(file).map((user) => user.name)).toEqual(['viewer']);
+  });
+
+  // PP-4840: a `pp-dev` restart for another MI instance that failed while the old server stays.
+  it("keeps the old instance's users in its file again, and writes none to the other's", async () => {
+    const miAPI = {
+      personalAccessToken: 'DEV-PAT',
+      get: vi.fn(async () => ({ data: { user: { user_id: 42, username: 'viewer' } } })),
+    } as unknown as MiAPI;
+    const OTHER_URL = 'https://stg70.example.com';
+    const file = getUserStorePath(projectRoot, MI_URL, home);
+    const otherFile = getUserStorePath(projectRoot, OTHER_URL, home);
+
+    startKeepingUsers({ persist: true, miAPI, projectRoot, miUrl: MI_URL, homeDir: home });
+    userRegistry.add({ name: 'viewer', kind: 'token', token: 'viewer-token' });
+    await vi.waitFor(() => expect(readStoredUsers(file).map((user) => user.name)).toEqual(['viewer']));
+
+    const saved = saveUsersState();
+
+    // The new server's setup.
+    startKeepingUsers({ persist: true, miAPI, projectRoot, miUrl: OTHER_URL, homeDir: home });
+    userRegistry.add({ name: 'target', kind: 'token', token: 'target-token' });
+    await vi.waitFor(() => expect(readStoredUsers(otherFile).map((user) => user.name)).toEqual(['target']));
+
+    restoreUsersState(saved);
+    expect(userRegistry.list().map((user) => user.name)).toEqual(['viewer']);
+
+    userRegistry.add({ name: 'admin', kind: 'token', token: 'admin-token' });
+
+    await vi.waitFor(() => expect(readStoredUsers(file).map((user) => user.name)).toEqual(['viewer', 'admin']));
+    // The other instance's file keeps its user: the restore removed it from the registry, not there.
+    expect(readStoredUsers(otherFile).map((user) => user.name)).toEqual(['target']);
+  });
+
+  // PP-4840: a named environment never falls back to mi.token / MI_ACCESS_TOKEN.
+  it.each([
+    [undefined, 'mi.token or MI_ACCESS_TOKEN'],
+    ['staging', 'envs.staging.token or MI_ACCESS_TOKEN_STAGING'],
+  ])('names where the token of the environment %s is set', (envName, settings) => {
+    const warn = vi.spyOn(createLogger(), 'warn').mockImplementation(() => {});
+
+    try {
+      startKeepingUsers({ persist: true, miAPI: {} as MiAPI, projectRoot, miUrl: MI_URL, envName, homeDir: home });
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`needs your own API token (${settings})`));
+    } finally {
+      warn.mockRestore();
     }
   });
 });
