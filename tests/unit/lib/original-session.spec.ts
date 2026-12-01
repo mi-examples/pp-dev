@@ -343,3 +343,81 @@ describe('OriginalSession', () => {
     });
   });
 });
+
+// PP-4840: a dev server switching to another MI instance still answers requests of the old one for a
+// while. Its late responses sent the old instance's session to the new one to be checked, and its
+// calls went out with the new instance's session.
+describe('OriginalSession — one MI instance at a time', () => {
+  const A = 'https://a.mi.example.com';
+  const B = 'https://b.mi.example.com';
+  let original: OriginalSession;
+  let checkA: ReturnType<typeof vi.fn<(session: string) => Promise<MiUser | undefined>>>;
+  let checkB: ReturnType<typeof vi.fn<(session: string) => Promise<MiUser | undefined>>>;
+
+  beforeEach(() => {
+    original = new OriginalSession();
+    checkA = vi.fn(async (session: string) => (session === 'A1' ? DEV : undefined));
+    checkB = vi.fn(async (session: string) => (session === 'B1' ? ADMIN : undefined));
+  });
+
+  it("drops the old instance's late responses once the new one is bound", async () => {
+    original.bind(A, checkA);
+
+    const fromA = original.for(A);
+
+    original.bind(B, checkB);
+
+    expect(fromA.observe(request(undefined, '/login'), response(302, 'A2', '/home'))).toBeUndefined();
+    expect(fromA.observe(request('A2'), response())).toBeUndefined();
+    expect(checkA).not.toHaveBeenCalled();
+    expect(checkB).not.toHaveBeenCalled();
+    expect(original.state).toBe('none');
+  });
+
+  it("keeps the new instance's login from the old one's calls, logout and refusals", async () => {
+    original.bind(A, checkA);
+
+    const fromA = original.for(A);
+
+    original.bind(B, checkB);
+    await original.for(B).observe(request('B1'), response());
+
+    expect(original.for(B).session).toBe('B1');
+    expect(fromA.session).toBeUndefined();
+    expect(fromA.isLeftBehindRequest(request('B1'))).toBe(false);
+    expect(fromA.recheck('B1')).toBeUndefined();
+
+    fromA.loggedOut();
+
+    expect(original.state).toBe('active');
+    expect(checkB).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets the login when another instance is bound, and keeps it for the same one', async () => {
+    original.bind(A, checkA);
+    await original.for(A).observe(request('A1'), response());
+
+    // The same instance again (a restart), its URL with a trailing slash.
+    original.bind(`${A}/`, checkA);
+    expect(original.for(A).session).toBe('A1');
+
+    original.bind(B, checkB);
+    expect(original.state).toBe('none');
+    expect(original.for(B).session).toBeUndefined();
+  });
+
+  it('drops a check of the old instance that answers after the new one is bound', async () => {
+    let answer!: (user: MiUser | undefined) => void;
+
+    checkA.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    original.bind(A, checkA);
+
+    const checking = original.for(A).observe(request('A1'), response());
+
+    original.bind(B, checkB);
+    answer(DEV);
+    await checking;
+
+    expect(original.state).toBe('none');
+  });
+});

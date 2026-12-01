@@ -116,7 +116,9 @@ export function createMiddlewareChain(options: MiddlewareChainOptions): Middlewa
 
     // But for the MI environment the server works with: after a switch to another MI instance, a tab
     // on the host of a user that instance doesn't have asks it to learn the switch and reload.
-    const guard = createUserHostGuard();
+    // The users of this chain's MI instance only: a dev server for another one may have set them up
+    // since (a switch, PP-4840), and this one still answers requests for a moment.
+    const guard = createUserHostGuard(undefined, backendBaseURL);
     const userHostGuard = asChain((req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
       if ((req.url ?? '').split('?')[0] === ENVIRONMENT_API_PATH) {
         next();

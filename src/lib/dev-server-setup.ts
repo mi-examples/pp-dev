@@ -117,7 +117,7 @@ export function startSyncAndUsers(opts: SyncAndUsersOptions): ClientService {
     protectedEnvironment,
     environment: { name: envName, url: miUrl, appId: opts.appId },
   });
-  registerUserRoutes(opts.internalServer, { miAPI, envName });
+  registerUserRoutes(opts.internalServer, { miAPI, envName, miUrl });
   startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
 
   return clientService;

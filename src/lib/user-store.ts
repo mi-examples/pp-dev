@@ -91,9 +91,18 @@ const keptRegistries = new WeakMap<UserRegistry, string>();
  */
 const keepingListeners = new WeakMap<UserRegistry, () => void>();
 
+/**
+ * The keeping of a registry running now: a run started before it (and stopped) drops what its token
+ * checks bring back. By run, not by file: a failed switch to another MI instance (PP-4840) keeps the
+ * first file again, and the first run, still checking its tokens, would have passed for the new one,
+ * bringing back a user removed meanwhile.
+ */
+const keepingRuns = new WeakMap<UserRegistry, object>();
+
 /** Stops keeping `users` in a file. */
 function stopKeeping(users: UserRegistry): void {
   keptRegistries.delete(users);
+  keepingRuns.delete(users);
   keepingListeners.get(users)?.();
   keepingListeners.delete(users);
 }
@@ -117,6 +126,11 @@ export async function keepTokenUsers(
 
   stopKeeping(users);
   keptRegistries.set(users, file);
+
+  const run = {};
+  const current = () => keepingRuns.get(users) === run;
+
+  keepingRuns.set(users, run);
 
   const stored = readStoredUsers(file);
   // Writing starts once the stored users are back, or the first write would drop them. Users added
@@ -151,7 +165,7 @@ export async function keepTokenUsers(
   };
 
   const stopOnRemove = users.onRemove((user) => {
-    if (keptRegistries.get(users) !== file) {
+    if (!current()) {
       return;
     }
 
@@ -163,7 +177,7 @@ export async function keepTokenUsers(
   });
 
   const stopOnChange = users.onChange(() => {
-    if (keptRegistries.get(users) !== file) {
+    if (!current()) {
       return;
     }
 
@@ -184,8 +198,9 @@ export async function keepTokenUsers(
   try {
     const checks = await Promise.all(stored.map((user) => opts.checkToken(user.token)));
 
-    // The project or MI instance changed while the tokens were being checked.
-    if (keptRegistries.get(users) !== file) {
+    // The project or MI instance changed while the tokens were being checked, or this keeping was
+    // stopped and another one started, for this file too.
+    if (!current()) {
       return;
     }
 
@@ -218,7 +233,7 @@ export async function keepTokenUsers(
     restoring = false;
   }
 
-  if (changedWhileRestoring && keptRegistries.get(users) === file) {
+  if (changedWhileRestoring && current()) {
     save();
   }
 
@@ -250,17 +265,25 @@ export function saveUsersState(): UsersState {
 }
 
 /**
- * Puts back what a failed setup changed since {@link saveUsersState}, and only that: the users and the
- * login when it tied the registry to another MI instance, which dropped them; else how the users are
- * kept (`users.persist`, the token) and how the login is checked. Changes the running server took
- * meanwhile (a user removed, another default user) stay.
+ * Puts back what a failed setup changed since {@link saveUsersState}, and only that: the users when it
+ * tied the registry to another project or MI instance, the login when it bound another instance or
+ * tied the users to another context, which forgets it too (the proxy binds it before the users are
+ * set up, so the login goes by either), else how the users are kept
+ * (`users.persist`, the token) and how the login is checked. Changes the running server took meanwhile
+ * (a user removed, another default user) stay.
  */
 export function restoreUsersState(state: UsersState): void {
-  if (userRegistry.context !== state.registry.context) {
+  const contextChanged = userRegistry.context !== state.registry.context;
+
+  if (contextChanged) {
     // First: the users of now must not be written to, or removed from, the other instance's file.
     stopKeeping(userRegistry);
     keepingWith = undefined;
     userRegistry.restoreState(state.registry);
+  }
+
+  // A context of another project on the same instance forgets the login as well (startKeepingUsers).
+  if (contextChanged || originalSession.instance !== state.session.instance) {
     originalSession.restoreState(state.session);
   } else if (state.session.check) {
     // The new server's own MiAPI checked the login.
@@ -298,10 +321,17 @@ export function startKeepingUsers(opts: {
 
   keepingWith = opts;
 
-  if (userRegistry.context !== context) {
+  const contextChanged = userRegistry.context !== context;
+
+  if (contextChanged) {
     // Detach the old file first: dropping the old instance's users must not empty its store.
     stopKeeping(userRegistry);
-    userRegistry.useContext(context);
+  }
+
+  // The instance with the context, also for a context set before without one.
+  userRegistry.useContext(context, opts.miUrl);
+
+  if (contextChanged) {
     // Your MI session on localhost belongs to the old instance too.
     originalSession.clear();
   }
