@@ -7,6 +7,7 @@ import { registerEnvironmentRoute } from '../../../src/lib/environment-route.js'
 import { runMiddlewareChain } from '../../../src/lib/dev-server-setup.js';
 import { invalidateProxyCache, onProxyCacheInvalidate } from '../../../src/lib/proxy-cache.middleware.js';
 import { clearAPICache } from '../../../src/lib/load-pp-data.middleware.js';
+import { originalSession } from '../../../src/lib/original-session.js';
 
 /**
  * The request pipeline `pp-dev` and `pp-dev next` share. Each used to build its own, and the two
@@ -245,6 +246,37 @@ describe('the middleware chain', () => {
       expect(dropped).toHaveBeenCalledTimes(1);
     } finally {
       unsubscribe();
+    }
+  });
+
+  // PP-4840: the proxy binds the login on localhost to its MI instance, and the dev panel's MiAPI and
+  // the login route ask for it by that instance. Keys that didn't agree (a trailing slash) would drop
+  // every login without a word.
+  it("gives the chain's MiAPI the login its proxy follows, whatever trailing slash the URL has", async () => {
+    const chain = createMiddlewareChain({
+      base: BASE,
+      templateName: 'chain-app',
+      internalServer: createInternalServer(),
+      backendBaseURL: `${upstreamUrl}/`,
+      mi: { appId: 1, templateLess: true, miHudLess: true, disableSSLValidation: false, v7Features: true },
+      inspector: { enabled: false, maxMemory: 1024, captureLimit: 1024 },
+      proxy: { cache: false, cacheTtl: 60_000 },
+      rewrite: () => ({ predicate: () => false, transform: (response) => response }),
+    });
+
+    try {
+      expect(originalSession.instance).toBe(upstreamUrl);
+
+      // Logged in on localhost, as the proxy would find it.
+      originalSession.restoreState({ ...originalSession.saveState(), state: 'active', session: 'MAIN' });
+
+      const getAll = vi.spyOn(chain.mi!['pageApi'], 'getAll').mockResolvedValue([] as never);
+
+      await chain.mi!.listPages({});
+
+      expect(JSON.stringify(getAll.mock.calls[0])).toContain('metric_insights_session=MAIN');
+    } finally {
+      originalSession.clear();
     }
   });
 

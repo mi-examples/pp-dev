@@ -207,7 +207,7 @@ export function registerLoginRoute(app: Application, opts: LoginRouteOptions): v
             // Without a personal token, the session this login gives localhost is the original
             // user's (PP-4602); it doesn't go through the proxy, so it is looked at here.
             if (isMainHost(req.headers.host)) {
-              void originalSession.observe(req, {
+              void originalSession.for(miUrl).observe(req, {
                 statusCode: 200,
                 headers: { 'set-cookie': response.headers['set-cookie'] },
               });

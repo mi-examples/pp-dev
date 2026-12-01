@@ -28,8 +28,34 @@ const MAX_SUPERSEDED = 20;
  */
 export type OriginalSessionState = 'none' | 'active' | 'expired';
 
+/**
+ * The MI instance a login on localhost belongs to: its URL without a trailing slash. One for the
+ * proxy, the dev panel's MiAPI and the login route, which are given the same backend URL.
+ */
+export function miInstanceKey(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+/**
+ * The login as the proxy, the MiAPI and the login route of one MI instance see it
+ * ({@link OriginalSession.for}): while the login is another instance's, they neither read nor change
+ * it. A dev server switching to another instance (PP-4840) still answers requests of the old one for
+ * a while: its late responses must not send the old instance's session to the new one to be checked,
+ * nor its calls go out with the new instance's session.
+ */
+export interface OriginalSessionView {
+  /** The session to send with the dev panel's calls; `undefined` while it is another instance's. */
+  readonly session: string | undefined;
+  observe(req: Pick<IncomingMessage, 'headers' | 'method' | 'url'>, res: ObservedResponse): Promise<void> | undefined;
+  loggedOut(): void;
+  recheck(session: string | undefined): Promise<void> | undefined;
+  isLeftBehindRequest(req: Pick<IncomingMessage, 'headers'>): boolean;
+  hasLeft(session: string): boolean;
+}
+
 /** What {@link OriginalSession.saveState} keeps. */
 export interface SavedOriginalSession {
+  instance: string | undefined;
   state: OriginalSessionState;
   session: string | undefined;
   miUser: MiUser | undefined;
@@ -40,6 +66,9 @@ export interface SavedOriginalSession {
 }
 
 export class OriginalSession {
+  /** The MI instance the login and the check are of ({@link bind}); `undefined` until one is bound. */
+  #instance: string | undefined;
+
   #state: OriginalSessionState = 'none';
 
   #session: string | undefined;
@@ -106,6 +135,51 @@ export class OriginalSession {
     this.#check = check;
   }
 
+  /**
+   * Ties the login to an MI instance, checked with `check` (the dev server's own MiAPI). Another
+   * instance than the one bound forgets the login: its session is the other instance's.
+   */
+  bind(instance: string, check: SessionCheck): void {
+    const key = miInstanceKey(instance);
+
+    if (this.#instance !== undefined && this.#instance !== key) {
+      this.clear();
+    }
+
+    this.#instance = key;
+    this.#check = check;
+  }
+
+  /** The MI instance bound ({@link bind}). */
+  get instance(): string | undefined {
+    return this.#instance;
+  }
+
+  /**
+   * The login as the code of the MI instance at `instance` sees it: nothing, once another instance is
+   * bound. Asked at each call, so a view kept by a dev server that has been replaced goes quiet.
+   */
+  for(instance: string): OriginalSessionView {
+    const key = miInstanceKey(instance);
+    const mine = () => this.#instance === undefined || this.#instance === key;
+    const session = () => (mine() ? this.session : undefined);
+
+    return {
+      get session() {
+        return session();
+      },
+      observe: (req, res) => (mine() ? this.observe(req, res) : undefined),
+      loggedOut: () => {
+        if (mine()) {
+          this.loggedOut();
+        }
+      },
+      recheck: (session) => (mine() ? this.recheck(session) : undefined),
+      isLeftBehindRequest: (req) => mine() && this.isLeftBehindRequest(req),
+      hasLeft: (session) => mine() && this.hasLeft(session),
+    };
+  }
+
   get state(): OriginalSessionState {
     return this.#state;
   }
@@ -126,6 +200,7 @@ export class OriginalSession {
    */
   saveState(): SavedOriginalSession {
     return {
+      instance: this.#instance,
       state: this.#state,
       session: this.#session,
       miUser: this.#miUser,
@@ -140,6 +215,7 @@ export class OriginalSession {
   restoreState(saved: SavedOriginalSession): void {
     this.#generation += 1;
     this.#checking = undefined;
+    this.#instance = saved.instance;
     this.#state = saved.state;
     this.#session = saved.session;
     this.#miUser = saved.miUser;

@@ -110,7 +110,8 @@ describe('registerLoginRoute', () => {
 
     beforeEach(() => {
       originalSession.clear();
-      originalSession.useCheck(async (session) => owners.get(session));
+      // The route's MI instance: another spec in this worker may have bound the login to another.
+      originalSession.bind('https://mi.example.com', async (session) => owners.get(session));
     });
 
     // The session is the process's own: other specs in this worker must not find it.

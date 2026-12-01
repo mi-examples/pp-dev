@@ -389,8 +389,12 @@ export function initProxy(opts: ProxyOpts): NextHandleFunction {
   const originalSession = opts.originalSession ?? sharedOriginalSession;
 
   if (!opts.originalSession) {
-    originalSession.useCheck(createSessionCheck(miAPI));
+    originalSession.bind(baseURL, createSessionCheck(miAPI));
   }
+
+  // This MI instance's view of the login on localhost: once a dev server for another instance has
+  // bound it (a switch, PP-4840), late responses of this proxy don't touch it.
+  const login = originalSession.for(baseURL);
 
   return createProxyMiddleware({
     /**
@@ -595,13 +599,13 @@ export function initProxy(opts: ProxyOpts): NextHandleFunction {
           !req.headers.token
         ) {
           // Decided before the tracker looks at the response, which may change the session.
-          originalLeftBehind = originalSession.isLeftBehindRequest(req);
+          originalLeftBehind = login.isLeftBehindRequest(req);
 
           if (LOGOUT_PATH_REGEXP.test(req.url ?? '') && !originalLeftBehind) {
-            originalSession.loggedOut();
+            login.loggedOut();
           }
 
-          originalSession.observe(req, serverRes);
+          login.observe(req, serverRes);
         }
 
         if (loggedOutUser) {
