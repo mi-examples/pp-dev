@@ -2,10 +2,6 @@
 
 ## [1.6.0](https://github.com/mi-examples/pp-dev/compare/v1.5.1...v1.6.0) (2026-12-01)
 
-### ⚠ Breaking changes
-
-- `POST /@api/users` now answers `ORIGINAL_USER_REQUIRED` instead of `ORIGINAL_TOKEN_REQUIRED` when no original user is available, so update any code that checks for the old code.
-
 ### Features
 
 - Define several MI instances under `envs` in `pp-dev.config` (URL, `appId`, token) and choose one with `--env <name>`, `MI_ENV` or `defaultEnv`. The top-level `mi` and `app` settings stay the `default` environment, so existing configs work unchanged.
@@ -25,7 +21,8 @@
 
 ### Other changes
 
-- Runtime dependencies are now pinned to exact versions instead of version ranges.
+- Dependencies are pinned to exact versions instead of version ranges, so projects that install `pp-dev` get exactly the versions it was released with; updates come with `pp-dev` releases.
+- `ws` is updated to 8.23.0, which fixes a remote memory exhaustion (a peer flooding Ping frames).
 
 ## [1.5.1](https://github.com/mi-examples/pp-dev/compare/v1.5.0...v1.5.1) (2026-11-10)
 
