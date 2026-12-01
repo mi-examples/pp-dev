@@ -117,6 +117,24 @@ describe('saveDevServerState', () => {
     expect(userRegistry.context).toBe(contextOf('https://mi'));
   });
 
+  // Another project root on the same MI instance (a restart with another `root`) ties the users to
+  // another context, which forgets the login too; the login was put back only for another instance.
+  it('puts back the login when the setup tied the users to another project on the same instance', () => {
+    setUpFor('https://mi');
+    logIn('mi-session');
+
+    const restore = saveDevServerState();
+
+    bindLoginTo('https://mi');
+    startKeepingUsers({ persist: false, miAPI: {} as MiAPI, projectRoot: '/other-app', miUrl: 'https://mi' });
+    expect(originalSession.session).toBeUndefined();
+
+    restore();
+
+    expect(originalSession.for('https://mi').session).toBe('mi-session');
+    expect(userRegistry.context).toBe(contextOf('https://mi'));
+  });
+
   it('keeps the login across a setup for the same instance', () => {
     setUpFor('https://mi');
     logIn('mi-session');

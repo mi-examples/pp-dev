@@ -266,20 +266,24 @@ export function saveUsersState(): UsersState {
 
 /**
  * Puts back what a failed setup changed since {@link saveUsersState}, and only that: the users when it
- * tied the registry to another MI instance, the login when it bound another one (the proxy binds it
- * before the users are set up, so each goes by its own), else how the users are kept
+ * tied the registry to another project or MI instance, the login when it bound another instance or
+ * tied the users to another context, which forgets it too (the proxy binds it before the users are
+ * set up, so the login goes by either), else how the users are kept
  * (`users.persist`, the token) and how the login is checked. Changes the running server took meanwhile
  * (a user removed, another default user) stay.
  */
 export function restoreUsersState(state: UsersState): void {
-  if (userRegistry.context !== state.registry.context) {
+  const contextChanged = userRegistry.context !== state.registry.context;
+
+  if (contextChanged) {
     // First: the users of now must not be written to, or removed from, the other instance's file.
     stopKeeping(userRegistry);
     keepingWith = undefined;
     userRegistry.restoreState(state.registry);
   }
 
-  if (originalSession.instance !== state.session.instance) {
+  // A context of another project on the same instance forgets the login as well (startKeepingUsers).
+  if (contextChanged || originalSession.instance !== state.session.instance) {
     originalSession.restoreState(state.session);
   } else if (state.session.check) {
     // The new server's own MiAPI checked the login.
