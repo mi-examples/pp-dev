@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import http from 'node:http';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createInternalServer } from '../../../src/lib/internal.middleware.js';
 import { LOGIN_API_PATH, registerLoginRoute } from '../../../src/lib/login-route.js';
@@ -109,14 +110,19 @@ describe('registerLoginRoute', () => {
   describe('the original user from a login on localhost (PP-4602)', () => {
     const owners = new Map([['RT-SESSION', { id: 7, username: 'dev' }]]);
 
+    const usersBefore = userRegistry.saveState();
+
     beforeEach(() => {
       originalSession.clear();
-      // The route's MI instance: another spec in this worker may have bound the login to another.
+      // The route's MI instance, for the login and the users, as its dev server sets them up: another
+      // spec in this worker may have left them another instance's.
       originalSession.bind('https://mi.example.com', async (session) => owners.get(session));
+      userRegistry.useContext(`${path.resolve(process.cwd())}\nhttps://mi.example.com`, 'https://mi.example.com');
     });
 
     // The session is the process's own: other specs in this worker must not find it.
     afterAll(() => {
+      userRegistry.restoreState(usersBefore);
       originalSession.clear();
     });
 
@@ -150,7 +156,16 @@ describe('registerLoginRoute', () => {
 
     // PP-4840: a token login answered by a dev server after one for another MI instance had set up
     // the login and the users: it forgot that instance's login and tied the users back to its own.
-    it('leaves the login and the users of another MI instance alone', async () => {
+    it.each([
+      ['personal', { data: { user: { user_id: 7, username: 'dev' } }, headers: {} }],
+      [
+        'regular',
+        {
+          data: { users: [{ user_id: 7, username: 'dev' }] },
+          headers: { 'set-cookie': ['metric_insights_session=RT-SESSION; path=/; httponly'] },
+        },
+      ],
+    ])('leaves the login and the users of another MI instance alone (a %s token)', async (tokenType, answer) => {
       const otherInstance = 'https://other.mi.example.com';
       const otherContext = `/app\n${otherInstance}`;
       const savedUsers = userRegistry.saveState();
@@ -165,8 +180,9 @@ describe('registerLoginRoute', () => {
       userRegistry.useContext(otherContext, otherInstance);
 
       try {
-        get.mockResolvedValue({ data: { user: { user_id: 7, username: 'dev' } }, headers: {} });
-        await post(JSON.stringify({ token: 'pat-1', tokenType: 'personal' }), { Host: 'localhost:3000' });
+        get.mockResolvedValue(answer);
+        await post(JSON.stringify({ token: 't-1', tokenType }), { Host: 'localhost:3000' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
 
         expect(originalSession.session).toBe('OTHER');
         expect(userRegistry.context).toBe(otherContext);

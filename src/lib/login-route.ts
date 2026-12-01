@@ -232,8 +232,11 @@ export function registerLoginRoute(app: Application, opts: LoginRouteOptions): v
 
       invalidateProxyCache('logged in with a token');
 
-      // No personal token any more: the users stop being kept (see startKeepingUsers).
-      startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
+      // No personal token any more: the users stop being kept (see startKeepingUsers). Not once a dev
+      // server for another MI instance has set the users up (PP-4840), as for the personal token.
+      if (userRegistry.isOf(miUrl)) {
+        startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
+      }
 
       redirect(res, '/', 302);
     } else {
