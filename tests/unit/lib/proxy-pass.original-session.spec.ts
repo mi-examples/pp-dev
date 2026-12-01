@@ -50,6 +50,8 @@ describe('proxy — the original user from a login on localhost', () => {
   const owners = new Map<string, MiUser>();
   const check = vi.fn(async (session: string) => owners.get(session));
   const miAPI = { v7Features: false, personalAccessToken: undefined as string | undefined };
+  /** The MI instance the proxy works with. */
+  let baseURL: string;
 
   beforeAll(async () => {
     upstream = http.createServer((req, res) => {
@@ -72,8 +74,11 @@ describe('proxy — the original user from a login on localhost', () => {
     });
 
     const upstreamPort = await listen(upstream);
+
+    baseURL = `http://127.0.0.1:${upstreamPort}`;
+
     const proxyMiddleware = initProxy({
-      baseURL: `http://127.0.0.1:${upstreamPort}`,
+      baseURL,
       miAPI: miAPI as unknown as MiAPI,
       users,
       sessionUsers: new SessionUserTracker(users, async () => undefined),
@@ -98,7 +103,8 @@ describe('proxy — the original user from a login on localhost', () => {
   beforeEach(() => {
     users.clear();
     original.clear();
-    original.useCheck(check);
+    // As the proxy of a dev server does: the login is its MI instance's.
+    original.bind(baseURL, check);
     owners.clear();
     owners.set('S1', { id: 7, username: 'dev' });
     check.mockClear();
@@ -197,5 +203,21 @@ describe('proxy — the original user from a login on localhost', () => {
 
     expect(original.state).toBe('expired');
     expect(original.session).toBeUndefined();
+  });
+
+  // PP-4840: a dev server switching to another MI instance still answers requests of the old one for
+  // a while. A late response of the old one's proxy sent its session to the new instance to be checked.
+  it('leaves the login alone once a dev server for another MI instance has bound it', async () => {
+    const checkOther = vi.fn(async () => undefined);
+
+    original.bind('https://other.mi.example.com', checkOther);
+
+    await request(port, '/login', 'localhost:3000', 'G1');
+    await request(port, '/home', 'localhost:3000', 'S1');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(checkOther).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
+    expect(original.state).toBe('none');
   });
 });

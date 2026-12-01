@@ -18,9 +18,17 @@ function headersOf(call: unknown[] | undefined): Record<string, unknown> {
   return (call?.at(-1) ?? {}) as Record<string, unknown>;
 }
 
-/** Logs `session` in on localhost, as the proxy would on a main-host response. */
-async function logInOnLocalhost(session: string, check = async (s: string) => (s === session ? DEV : undefined)) {
-  originalSession.useCheck(check);
+/**
+ * Logs `session` in on localhost, as the proxy of the MI instance at `instance` would on a main-host
+ * response. Bound to that instance: the login is the process's own, and another spec in this worker
+ * may have bound it to another.
+ */
+async function logInOnLocalhost(
+  session: string,
+  check = async (s: string) => (s === session ? DEV : undefined),
+  instance = 'http://mi.example.com',
+) {
+  originalSession.bind(instance, check);
   await originalSession.observe(
     { method: 'GET', url: '/home', headers: { cookie: `metric_insights_session=${session}` } },
     { statusCode: 200, headers: {} },
@@ -66,6 +74,21 @@ describe('MiAPI — the dev panel as your login on localhost', () => {
     await mi.getAssets();
 
     expect(headersOf(download.mock.calls[0])).toMatchObject({ cookie: 'metric_insights_session=MAIN' });
+  });
+
+  // PP-4840: a dev server switching to another MI instance still runs the old one's calls for a
+  // while: they went out with the session of a login to the new instance.
+  it("sends a MI instance's calls without the session of a login to another instance", async () => {
+    const mi = makeMi();
+
+    await logInOnLocalhost('OTHER', undefined, 'https://other.mi.example.com');
+
+    const getAll = vi.spyOn(mi['pageApi'], 'getAll').mockResolvedValue([] as never);
+
+    await mi.listPages({ cookie: 'theme=dark; metric_insights_session=OWN' });
+
+    expect(headersOf(getAll.mock.calls[0])).toMatchObject({ cookie: 'theme=dark; metric_insights_session=OWN' });
+    expect(JSON.stringify(getAll.mock.calls)).not.toContain('OTHER');
   });
 
   it('puts your session in place of the one the main host sent, keeping its other cookies', async () => {
@@ -203,7 +226,7 @@ describe('MiAPI — the dev panel as your login on localhost', () => {
     it('has MI asked whether your session ended, and ends it when it did', async () => {
       const check = vi.fn(async (s: string) => (s === 'MAIN' ? DEV : undefined));
 
-      await logInOnLocalhost('MAIN', check);
+      await logInOnLocalhost('MAIN', check, baseURL);
       // MI ended it meanwhile.
       check.mockResolvedValue(undefined);
 
@@ -215,7 +238,7 @@ describe('MiAPI — the dev panel as your login on localhost', () => {
     });
 
     it('keeps your session when MI still knows its user', async () => {
-      await logInOnLocalhost('MAIN');
+      await logInOnLocalhost('MAIN', undefined, baseURL);
 
       await expect(makeMi(baseURL).listPages()).rejects.toThrow();
       // The recheck runs after the refusal; give it its turn.

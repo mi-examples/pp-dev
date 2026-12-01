@@ -298,6 +298,39 @@ describe('keepTokenUsers', () => {
     expect(afterFirst).toBe(2);
     expect(active).toBe(2);
   });
+
+  // PP-4840: a failed switch to another MI instance keeps this file again. The first keeping, still
+  // checking its tokens, passed for the new one (same file) and brought back a user removed meanwhile.
+  it('drops what a stopped keeping brings back, though the same file is kept again', async () => {
+    writeStoredUsers(file, [{ name: 'alice', token: 'alice-token' }], {
+      project: path.resolve('/work/app'),
+      miUrl: MI_URL,
+    });
+
+    let answer!: (check: TokenCheck) => void;
+
+    checkToken.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+
+    const first = keep();
+
+    // Another MI instance, then this one again: the switch failed.
+    await keepTokenUsers(users, {
+      projectRoot: '/work/app',
+      miUrl: 'https://other.example.com',
+      checkToken,
+      homeDir: home,
+    });
+    await keep();
+
+    expect(users.get('alice')).toBeDefined();
+
+    users.remove('alice');
+    answer({ ok: true, miUser: { id: 1, username: 'alice@example.com' } });
+    await first;
+
+    expect(users.get('alice')).toBeUndefined();
+    expect(storedNames()).toEqual([]);
+  });
 });
 
 describe('keepTokenUsers while MI is in maintenance', () => {

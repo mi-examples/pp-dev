@@ -45,6 +45,15 @@ export const PP_DEV_ENV_SWITCH_FAILURE_VAR = 'PP_DEV_ENV_SWITCH_FAILURE';
  */
 export const PP_DEV_ENV_SWITCH_PENDING_VAR = 'PP_DEV_ENV_SWITCH_PENDING';
 
+/**
+ * The MI instance a login on localhost and the saved users belong to: its URL without a trailing
+ * slash. One for the proxy, the dev panel's MiAPI, the login route and the users' setup, which are
+ * given the same backend URL.
+ */
+export function miInstanceKey(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
 /** The name the top-level `mi` and `app` settings go by in `--env`, `MI_ENV` and `defaultEnv`. */
 export const DEFAULT_ENV_NAME = 'default';
 

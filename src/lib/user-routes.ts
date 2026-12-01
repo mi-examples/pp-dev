@@ -22,6 +22,11 @@ interface UserRoutesDeps {
   /** The named MI environment the dev server works with; `undefined` for the top-level settings. */
   envName?: string;
   users?: UserRegistry;
+  /**
+   * The MI instance's URL: once a dev server for another instance has set the users up (a switch,
+   * PP-4840), this one, still answering for a moment, changes none of them.
+   */
+  miUrl?: string;
   /** The main host's MI session, the original user's without a token. @default the shared one */
   originalSession?: OriginalSession;
 }
@@ -101,6 +106,27 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
 
   const getOriginalSession = () => current.deps.originalSession ?? sharedOriginalSession;
 
+  /**
+   * Answers a change to the users with a 409 while they are another MI instance's: a user added here
+   * would have its token checked with this instance, and be kept in the other one's file.
+   */
+  const refusedForAnotherInstance = (res: Response): boolean => {
+    const { miUrl } = current.deps;
+
+    if (miUrl === undefined || getUsers().isOf(miUrl)) {
+      return false;
+    }
+
+    sendError(
+      res,
+      409,
+      'MI_INSTANCE_CHANGED',
+      'The dev server works with another MI instance now: reload the page and try again.',
+    );
+
+    return true;
+  };
+
   app.get(USERS_API_PATH, (req, res) => {
     const users = getUsers();
     const { miAPI, envName } = current.deps;
@@ -118,6 +144,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
 
   // `{ name }` makes a saved user the main host's default user; `{ name: null }` the original user again.
   app.put(`${USERS_API_PATH}/default`, (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const users = getUsers();
     const name = (req.body ?? {}).name as unknown;
 
@@ -147,6 +177,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   });
 
   app.post(USERS_API_PATH, async (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const { miAPI } = current.deps;
     const users = getUsers();
     const body = (req.body ?? {}) as { name?: unknown; token?: unknown; kind?: unknown };
@@ -249,6 +283,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   // replaces its API token; a token left out or empty keeps the current one. A session user can't be
   // edited: its MI session lives in its host's cookies, which a new host doesn't get.
   app.patch(`${USERS_API_PATH}/:name`, async (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const { miAPI } = current.deps;
     const users = getUsers();
     const name = String(req.params.name);
@@ -352,6 +390,10 @@ export function registerUserRoutes(app: Application, deps: UserRoutesDeps): void
   });
 
   app.delete(`${USERS_API_PATH}/:name`, (req, res) => {
+    if (refusedForAnotherInstance(res)) {
+      return;
+    }
+
     const name = String(req.params.name);
 
     if (!getUsers().remove(name)) {

@@ -15,7 +15,7 @@ import { isUnavailableJsonApiError } from '../api/unavailable-json-api.js';
 import { createLogger } from './logger.js';
 import { colors, getTokenErrorInfo, logTokenError } from './helpers/index.js';
 import { MI_SESSION_COOKIE, getRequestCookie } from './helpers/cookie.helper.js';
-import { originalSession } from './original-session.js';
+import { originalSession, type OriginalSessionView } from './original-session.js';
 import { withSessionCookie, withoutSessionCookie } from './session-users.js';
 import { Logger } from 'vite';
 
@@ -42,7 +42,7 @@ const watchedAxiosInstances = new WeakSet<Axios>();
  * 412): it may have ended while you worked on another host. Once per axios instance, which the
  * MiAPIs of one MI share.
  */
-function watchRefusedSessions(instance: Axios): void {
+function watchRefusedSessions(instance: Axios, login: OriginalSessionView): void {
   if (watchedAxiosInstances.has(instance)) {
     return;
   }
@@ -55,7 +55,7 @@ function watchRefusedSessions(instance: Axios): void {
     if (response?.status === 401 || response?.status === 412) {
       const cookie = config?.headers?.get?.('cookie');
 
-      originalSession.recheck(typeof cookie === 'string' ? getRequestCookie(cookie, MI_SESSION_COOKIE) : undefined);
+      login.recheck(typeof cookie === 'string' ? getRequestCookie(cookie, MI_SESSION_COOKIE) : undefined);
     }
 
     return Promise.reject(error);
@@ -64,6 +64,12 @@ function watchRefusedSessions(instance: Axios): void {
 
 export class MiAPI {
   #headers: Headers;
+
+  /**
+   * The login on localhost as this MI instance sees it: a MiAPI of a dev server replaced by one for
+   * another instance (PP-4840) sends its calls without that instance's session.
+   */
+  readonly #login: OriginalSessionView;
 
   readonly #axios: Axios;
 
@@ -117,6 +123,7 @@ export class MiAPI {
     } = opts || {};
 
     this.#headers = headers;
+    this.#login = originalSession.for(baseURL);
 
     this.#pageVars = [];
     this.#pageTitle = '';
@@ -155,7 +162,7 @@ export class MiAPI {
       axiosInstanceCache.set(cacheKey, this.#axios);
     }
 
-    watchRefusedSessions(this.#axios);
+    watchRefusedSessions(this.#axios, this.#login);
 
     this.appId = appId;
     this.templateLess = templateLess;
@@ -216,7 +223,7 @@ export class MiAPI {
       return headers;
     }
 
-    const session = originalSession.session;
+    const session = this.#login.session;
 
     if (session) {
       return { ...headers, cookie: withSessionCookie(headers.cookie, session) };
@@ -227,7 +234,7 @@ export class MiAPI {
     // (an IP address, a custom domain) is left alone.
     const carried = getRequestCookie(headers.cookie, MI_SESSION_COOKIE);
 
-    if (carried === undefined || !originalSession.hasLeft(carried)) {
+    if (carried === undefined || !this.#login.hasLeft(carried)) {
       return headers;
     }
 

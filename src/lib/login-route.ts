@@ -5,7 +5,7 @@ import { getTokenErrorInfo } from './helpers/token.helper.js';
 import { isSecureRequest, rewriteSetCookieHeader } from './helpers/cookie.helper.js';
 import { redirect } from './helpers/url.helper.js';
 import { invalidateProxyCache } from './proxy-cache.middleware.js';
-import { getUserNameFromHost, isMainHost } from './user-registry.js';
+import { getUserNameFromHost, isMainHost, userRegistry } from './user-registry.js';
 import { startKeepingUsers } from './user-store.js';
 import { originalSession } from './original-session.js';
 
@@ -157,8 +157,9 @@ export function registerLoginRoute(app: Application, opts: LoginRouteOptions): v
           if (typeof response.data?.user?.user_id === 'number') {
             miAPI.personalAccessToken = token;
             // The token is the original user now: a session of a login on localhost kept from
-            // before isn't followed any more and must not come back if the token goes.
-            originalSession.clear();
+            // before isn't followed any more and must not come back if the token goes. This MI
+            // instance's login only: a dev server for another one may have bound it since (PP-4840).
+            originalSession.for(miUrl).clear();
 
             logger.info(`Personal access token validated successfully for user ${response.data.user.user_id}`);
 
@@ -178,8 +179,11 @@ export function registerLoginRoute(app: Application, opts: LoginRouteOptions): v
       invalidateProxyCache('logged in with a personal access token');
 
       // Users need your own token: with users.persist on but no token at start, keeping them
-      // starts now.
-      startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
+      // starts now. Not once a dev server for another MI instance has set the users up (a switch,
+      // PP-4840): this server's late answer would tie them back to its instance.
+      if (userRegistry.isOf(miUrl)) {
+        startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
+      }
 
       redirect(res, '/', 302);
     } else if (tokenType === 'regular') {
@@ -207,7 +211,7 @@ export function registerLoginRoute(app: Application, opts: LoginRouteOptions): v
             // Without a personal token, the session this login gives localhost is the original
             // user's (PP-4602); it doesn't go through the proxy, so it is looked at here.
             if (isMainHost(req.headers.host)) {
-              void originalSession.observe(req, {
+              void originalSession.for(miUrl).observe(req, {
                 statusCode: 200,
                 headers: { 'set-cookie': response.headers['set-cookie'] },
               });
@@ -228,8 +232,11 @@ export function registerLoginRoute(app: Application, opts: LoginRouteOptions): v
 
       invalidateProxyCache('logged in with a token');
 
-      // No personal token any more: the users stop being kept (see startKeepingUsers).
-      startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
+      // No personal token any more: the users stop being kept (see startKeepingUsers). Not once a dev
+      // server for another MI instance has set the users up (PP-4840), as for the personal token.
+      if (userRegistry.isOf(miUrl)) {
+        startKeepingUsers({ persist: persistUsers, miAPI, projectRoot, miUrl, envName });
+      }
 
       redirect(res, '/', 302);
     } else {
