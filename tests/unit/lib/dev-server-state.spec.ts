@@ -66,6 +66,22 @@ describe('saveDevServerState', () => {
     expect(userRegistry.renamedTo('bob')).toBe('robert');
   });
 
+  // The users are of the instance they were set up for: a rollback that left the instance on the new
+  // one turned every saved user of the server that stayed away (a 404 on its host).
+  it('lets the server that stays go on as its saved users, its URL with or without a trailing slash', () => {
+    setUpFor('https://mi/');
+    userRegistry.add({ name: 'alice', kind: 'token', token: 'mi-token' });
+
+    const restore = saveDevServerState();
+
+    setUpFor('https://stg70');
+    restore();
+
+    const request = { headers: { host: 'alice.localhost:3000' } };
+
+    expect(userRegistry.resolve(request, 'https://mi')?.user?.token).toBe('mi-token');
+  });
+
   it('puts back the login on the main host when the setup was for another instance', () => {
     setUpFor('https://mi');
     logIn('mi-session');

@@ -239,6 +239,46 @@ describe('user routes', () => {
     expect(res.body.error).toContain('your own API token (mi.token or MI_ACCESS_TOKEN)');
   });
 
+  // PP-4840: a dev server switching to another MI instance still answers its panel for a while. A
+  // user added there had its token checked with the old instance and was kept in the new one's file.
+  it("changes no users once they are another MI instance's", async () => {
+    const app = createInternalServer();
+    const others = new UserRegistry();
+
+    others.useContext('/app\nhttps://new.mi.example.com', 'https://new.mi.example.com');
+    others.add({ name: 'bob', kind: 'token', token: 'new-token' });
+    registerUserRoutes(app, {
+      miAPI: miAPI as unknown as MiAPI,
+      users: others,
+      originalSession: original,
+      miUrl: 'https://old.mi.example.com/',
+    });
+
+    const oldServer = http.createServer(app);
+
+    await new Promise<void>((resolve) => oldServer.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const oldPort = (oldServer.address() as AddressInfo).port;
+      const answers = [
+        await call(oldPort, 'POST', USERS_API_PATH, { name: 'qa', kind: 'token', token: 'qa-token' }),
+        await call(oldPort, 'PUT', `${USERS_API_PATH}/default`, { name: 'bob' }),
+        await call(oldPort, 'PATCH', `${USERS_API_PATH}/bob`, { name: 'robert' }),
+        await call(oldPort, 'DELETE', `${USERS_API_PATH}/bob`),
+      ];
+
+      for (const answer of answers) {
+        expect(answer).toMatchObject({ status: 409, body: { code: 'MI_INSTANCE_CHANGED' } });
+      }
+
+      expect(authInfo).not.toHaveBeenCalled();
+      expect(others.list().map((user) => user.name)).toEqual(['bob']);
+      expect(others.defaultUser).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => oldServer.close(() => resolve()));
+    }
+  });
+
   // PP-4840: the environment is shown next to the original user, and its token never falls back to
   // mi.token / MI_ACCESS_TOKEN, so those are not the settings to name.
   it('names a named MI environment and its own token settings', async () => {

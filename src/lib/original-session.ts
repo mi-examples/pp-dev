@@ -15,6 +15,7 @@ import { type ObservedResponse, isLoggedOutResponse } from './session-users.js';
 import { MI_SESSION_COOKIE, getRequestCookie, getSetCookieValue } from './helpers/cookie.helper.js';
 import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
+import { miInstanceKey } from '../shared/mi-environments.js';
 
 /** How long a session check MI couldn't answer waits before it is tried again. */
 const RETRY_DELAY = 5000;
@@ -27,14 +28,6 @@ const MAX_SUPERSEDED = 20;
  * once MI ends it (log in again on the main host).
  */
 export type OriginalSessionState = 'none' | 'active' | 'expired';
-
-/**
- * The MI instance a login on localhost belongs to: its URL without a trailing slash. One for the
- * proxy, the dev panel's MiAPI and the login route, which are given the same backend URL.
- */
-export function miInstanceKey(url: string): string {
-  return url.replace(/\/+$/, '');
-}
 
 /**
  * The login as the proxy, the MiAPI and the login route of one MI instance see it
@@ -51,6 +44,8 @@ export interface OriginalSessionView {
   recheck(session: string | undefined): Promise<void> | undefined;
   isLeftBehindRequest(req: Pick<IncomingMessage, 'headers'>): boolean;
   hasLeft(session: string): boolean;
+  /** Forgets the login (a token login made the token the original user). */
+  clear(): void;
 }
 
 /** What {@link OriginalSession.saveState} keeps. */
@@ -177,6 +172,11 @@ export class OriginalSession {
       recheck: (session) => (mine() ? this.recheck(session) : undefined),
       isLeftBehindRequest: (req) => mine() && this.isLeftBehindRequest(req),
       hasLeft: (session) => mine() && this.hasLeft(session),
+      clear: () => {
+        if (mine()) {
+          this.clear();
+        }
+      },
     };
   }
 

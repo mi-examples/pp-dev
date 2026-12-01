@@ -8,6 +8,7 @@ import { runMiddlewareChain } from '../../../src/lib/dev-server-setup.js';
 import { invalidateProxyCache, onProxyCacheInvalidate } from '../../../src/lib/proxy-cache.middleware.js';
 import { clearAPICache } from '../../../src/lib/load-pp-data.middleware.js';
 import { originalSession } from '../../../src/lib/original-session.js';
+import { userRegistry } from '../../../src/lib/user-registry.js';
 
 /**
  * The request pipeline `pp-dev` and `pp-dev next` share. Each used to build its own, and the two
@@ -278,6 +279,94 @@ describe('the middleware chain', () => {
     } finally {
       originalSession.clear();
     }
+  });
+
+  // PP-4840: a dev server switching to another MI instance still answers requests of the old one for
+  // a while. Its chain took the new instance's saved users for its own, and sent their tokens to the
+  // old instance.
+  describe("a saved user of another MI instance's", () => {
+    let mi: http.Server;
+    let miUrl: string;
+    let received: { url?: string; authorization?: string; cookie?: string }[];
+    let server: http.Server;
+    let port: number;
+    const saved = userRegistry.saveState();
+
+    beforeAll(async () => {
+      mi = http.createServer((req, res) => {
+        received.push({ url: req.url, authorization: req.headers.authorization, cookie: req.headers.cookie });
+        res.setHeader('content-type', 'application/json');
+        res.end('{}');
+      });
+      miUrl = `http://127.0.0.1:${await listen(mi)}`;
+      server = serveChain(
+        createMiddlewareChain({
+          base: BASE,
+          templateName: 'chain-app',
+          internalServer: createInternalServer(),
+          backendBaseURL: `${miUrl}/`,
+          mi: { appId: 1, templateLess: true, miHudLess: true, disableSSLValidation: false, v7Features: true },
+          inspector: { enabled: false, maxMemory: 1024, captureLimit: 1024 },
+          proxy: { cache: true, cacheTtl: 60_000 },
+          rewrite: () => ({ predicate: () => false, transform: (response) => response }),
+        }),
+      );
+      port = await listen(server);
+    });
+
+    afterAll(async () => {
+      userRegistry.restoreState(saved);
+      await close(server);
+      await close(mi);
+    });
+
+    beforeEach(() => {
+      received = [];
+      userRegistry.clear();
+    });
+
+    it("goes as this instance's saved user while the users are its own", async () => {
+      userRegistry.useContext(`/app\n${miUrl}`, miUrl);
+      userRegistry.add({ name: 'bob', kind: 'token', token: 'this-token' });
+
+      const res = await get(port, '/api/items', { host: `bob.localhost:${port}` });
+
+      expect(res.status).toBe(200);
+      expect(received).toEqual([expect.objectContaining({ authorization: 'Bearer this-token' })]);
+    });
+
+    it("turns away a user host of the other instance's, sending MI nothing", async () => {
+      userRegistry.useContext('/app\nhttps://other.mi.example.com', 'https://other.mi.example.com');
+      userRegistry.add({ name: 'bob', kind: 'token', token: 'other-token' });
+
+      const res = await get(port, '/api/items', { host: `bob.localhost:${port}` });
+
+      expect(res.status).toBe(404);
+      expect(received).toEqual([]);
+    });
+
+    it("sends the main host as the original user, without the other instance's default token user", async () => {
+      userRegistry.useContext('/app\nhttps://other.mi.example.com', 'https://other.mi.example.com');
+      userRegistry.add({ name: 'bob', kind: 'token', token: 'other-token' });
+      userRegistry.setDefaultUser('bob');
+
+      await get(port, '/api/items', { host: `localhost:${port}` });
+
+      expect(received).toHaveLength(1);
+      expect(received[0].authorization).toBeUndefined();
+    });
+
+    it("sends the main host with its own cookies, without the other instance's default session user", async () => {
+      userRegistry.useContext('/app\nhttps://other.mi.example.com', 'https://other.mi.example.com');
+      userRegistry.add({ name: 'qa', kind: 'session', session: 'OTHER-SESSION', state: 'active' });
+      userRegistry.setDefaultUser('qa');
+
+      await get(port, '/api/items', { host: `localhost:${port}`, cookie: 'metric_insights_session=MINE' });
+
+      expect(received).toHaveLength(1);
+      expect(received[0].cookie).toContain('metric_insights_session=MINE');
+      expect(received[0].cookie).not.toContain('OTHER-SESSION');
+    });
   });
 
   describe('without a backend', () => {

@@ -458,7 +458,8 @@ export function initProxy(opts: ProxyOpts): NextHandleFunction {
         // A saved user goes as its own token, or (a session user) as the MI session its host's
         // cookies carry; everything else as the original user. A user host with no saved user
         // behind it gets no identity at all.
-        const requestUser = users.resolve(req);
+        // Decided by the user host guard already, as this MI instance sees the users.
+        const requestUser = users.resolve(req, baseURL);
         let token: string | undefined;
 
         if (requestUser?.user) {

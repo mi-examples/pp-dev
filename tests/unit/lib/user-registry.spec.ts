@@ -345,3 +345,73 @@ describe('UserRegistry.replace', () => {
     expect(users.get('viewer')).toBe(viewer);
   });
 });
+
+// PP-4840: a dev server switching to another MI instance still answers requests of the old one for a
+// while. Its guard and proxy took the new instance's saved users for its own, and sent their tokens
+// to the old instance.
+describe('UserRegistry — the users of one MI instance', () => {
+  const A = 'https://a.mi.example.com';
+  const B = 'https://b.mi.example.com';
+  let users: UserRegistry;
+
+  beforeEach(() => {
+    users = new UserRegistry();
+    users.useContext(`/app\n${B}`, `${B}/`);
+    users.add({ name: 'bob', kind: 'token', token: 'b-token' });
+    users.setDefaultUser('bob');
+  });
+
+  it("are no one's for the code of another instance: no user on a user host, the original user on the main host", () => {
+    expect(users.isOf(A)).toBe(false);
+    expect(users.resolve(req('bob.localhost:3000'), A)).toBeUndefined();
+    expect(users.resolve(req('localhost:3000'), A)).toEqual({ key: '', user: undefined });
+  });
+
+  it("are their own instance's, whatever trailing slash its URL has", () => {
+    expect(users.isOf(B)).toBe(true);
+    expect(users.resolve(req('bob.localhost:3000'), B)?.user?.token).toBe('b-token');
+  });
+
+  // The guard decides for the request; the proxy asks later. A switch in between must not change
+  // who the request goes as.
+  it("keeps the decision made for a request after the users become another instance's", () => {
+    const request = req('bob.localhost:3000');
+
+    expect(users.resolve(request, B)?.user?.name).toBe('bob');
+
+    users.useContext(`/app\n${A}`, A);
+
+    expect(users.resolve(request, B)?.user?.name).toBe('bob');
+    expect(users.resolve(req('bob.localhost:3000'), B)).toBeUndefined();
+  });
+
+  it('turns away the user host of another instance in the guard', () => {
+    const res = { statusCode: 200, setHeader: vi.fn(), end: vi.fn() };
+    const next = vi.fn();
+
+    createUserHostGuard(users, A)(req('bob.localhost:3000'), res as unknown as ServerResponse, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('keeps its instance with its context in the state a rollback puts back', () => {
+    const saved = users.saveState();
+
+    users.useContext(`/app\n${A}`, A);
+    expect(users.isOf(B)).toBe(false);
+
+    users.restoreState(saved);
+    expect(users.isOf(B)).toBe(true);
+    expect(users.resolve(req('bob.localhost:3000'), B)?.user?.name).toBe('bob');
+  });
+
+  it("is anyone's before an instance is set", () => {
+    const fresh = new UserRegistry();
+
+    fresh.add({ name: 'qa', kind: 'token', token: 'qa-token' });
+
+    expect(fresh.isOf(A)).toBe(true);
+    expect(fresh.resolve(req('qa.localhost:3000'), A)?.user?.name).toBe('qa');
+  });
+});

@@ -5,6 +5,7 @@ import { createInternalServer } from '../../../src/lib/internal.middleware.js';
 import { LOGIN_API_PATH, registerLoginRoute } from '../../../src/lib/login-route.js';
 import type { MiAPI } from '../../../src/lib/pp.middleware.js';
 import { originalSession } from '../../../src/lib/original-session.js';
+import { userRegistry } from '../../../src/lib/user-registry.js';
 
 /**
  * The token login behind the form pp-dev adds to MI's `/login` page. It lived in the Vite plugin
@@ -145,6 +146,34 @@ describe('registerLoginRoute', () => {
 
       expect(originalSession.state).toBe('none');
       expect(originalSession.session).toBeUndefined();
+    });
+
+    // PP-4840: a token login answered by a dev server after one for another MI instance had set up
+    // the login and the users: it forgot that instance's login and tied the users back to its own.
+    it('leaves the login and the users of another MI instance alone', async () => {
+      const otherInstance = 'https://other.mi.example.com';
+      const otherContext = `/app\n${otherInstance}`;
+      const savedUsers = userRegistry.saveState();
+
+      originalSession.bind(otherInstance, async (session) =>
+        session === 'OTHER' ? { id: 1, username: 'o' } : undefined,
+      );
+      await originalSession.observe(
+        { method: 'GET', url: '/home', headers: { cookie: 'metric_insights_session=OTHER' } },
+        { statusCode: 200, headers: {} },
+      );
+      userRegistry.useContext(otherContext, otherInstance);
+
+      try {
+        get.mockResolvedValue({ data: { user: { user_id: 7, username: 'dev' } }, headers: {} });
+        await post(JSON.stringify({ token: 'pat-1', tokenType: 'personal' }), { Host: 'localhost:3000' });
+
+        expect(originalSession.session).toBe('OTHER');
+        expect(userRegistry.context).toBe(otherContext);
+        expect(userRegistry.isOf(otherInstance)).toBe(true);
+      } finally {
+        userRegistry.restoreState(savedUsers);
+      }
     });
   });
 

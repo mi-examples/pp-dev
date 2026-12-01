@@ -317,10 +317,17 @@ export function startKeepingUsers(opts: {
 
   keepingWith = opts;
 
-  if (userRegistry.context !== context) {
+  const contextChanged = userRegistry.context !== context;
+
+  if (contextChanged) {
     // Detach the old file first: dropping the old instance's users must not empty its store.
     stopKeeping(userRegistry);
-    userRegistry.useContext(context);
+  }
+
+  // The instance with the context, also for a context set before without one.
+  userRegistry.useContext(context, opts.miUrl);
+
+  if (contextChanged) {
     // Your MI session on localhost belongs to the old instance too.
     originalSession.clear();
   }
