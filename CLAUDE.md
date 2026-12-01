@@ -20,6 +20,12 @@ npm run audit:all      # npm audit in root AND every tests/* package — always 
 
 ## After any dependency change
 
+**Exact versions only** (asked by the security team): every `dependencies`, `devDependencies` and
+`overrides` entry, in the root and the test fixtures, names one version, never a range (`.npmrc`
+has `save-exact=true`; an override of a direct dependency is its `$name` reference). Updates come
+through Dependabot (`versioning-strategy: increase`); a security fix it doesn't make is a pinned
+bump or override by hand. `peerDependencies` stay ranges: they say what pp-dev works with.
+
 Always verify with the **repo-wide audit**, not just root:
 
 ```bash
