@@ -3,6 +3,9 @@ import type { ConfirmModalOptions } from './sync-button.js';
 
 const OVERLAY_CLASS = 'pp-dev-info__confirm-overlay';
 
+/** How long a disabled opener may take to be enabled and still get the focus back. */
+export const FOCUS_BACK_WINDOW = 1000;
+
 interface ActiveModal {
   resolve: (value: boolean) => void;
   onKeyDown: (event: KeyboardEvent) => void;
@@ -40,6 +43,8 @@ function teardown(overlay: HTMLDivElement, result: boolean) {
 /**
  * Focuses the opener; one that is disabled while its action runs (× of a user, Sync) cannot take
  * the focus yet, and gets it once it is enabled again, if nothing else has taken it meanwhile.
+ * Soon after only (× is enabled as the confirm closes): a sync enables its button when it ends,
+ * minutes later, when the focus jumping to it would surprise (and slide out an auto-hidden panel).
  */
 function giveFocusBack($opener: HTMLElement) {
   $opener.focus();
@@ -54,6 +59,7 @@ function giveFocusBack($opener: HTMLElement) {
     }
 
     observer.disconnect();
+    window.clearTimeout(timer);
 
     const $active = document.activeElement;
 
@@ -61,6 +67,8 @@ function giveFocusBack($opener: HTMLElement) {
       $opener.focus();
     }
   });
+
+  const timer = window.setTimeout(() => observer.disconnect(), FOCUS_BACK_WINDOW);
 
   observer.observe($opener, { attributes: true, attributeFilter: ['disabled'] });
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { closeAllConfirmModals, confirmModal } from '../../../src/client/confirm-modal.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FOCUS_BACK_WINDOW, closeAllConfirmModals, confirmModal } from '../../../src/client/confirm-modal.js';
 
 /**
  * The confirm modal was a plain `div`: no dialog role or name, the focus stayed on the page behind it
@@ -100,6 +100,27 @@ describe('the confirm modal', () => {
     await flushMutations();
 
     expect(document.activeElement).toBe($other);
+  });
+
+  // Sync is enabled when the sync ends, maybe minutes later: the focus jumped to it out of nowhere.
+  it('leaves the focus alone when a disabled opener is enabled long after', async () => {
+    vi.useFakeTimers();
+
+    try {
+      $opener.disabled = true;
+
+      const result = confirmModal(options);
+
+      key('Escape');
+      await result;
+      vi.advanceTimersByTime(FOCUS_BACK_WINDOW + 1);
+      $opener.disabled = false;
+      await flushMutations();
+
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('leaves the focus alone when what opened it is gone', async () => {
