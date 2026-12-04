@@ -40,6 +40,7 @@ import type {
   LocalValuesResponse,
   PagesResponse,
   SchemaChoiceField,
+  SchemaDocument,
   SchemaSaveResponse,
   SchemaState,
   SchemaTag,
@@ -522,7 +523,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   }
 
   /**
-   * Puts a tab back as it was last loaded (or saved). "Discard" on a tab switch only cleared the
+   * Puts a tab back as it was last loaded or saved. "Discard" on a tab switch only cleared the
    * dirty flag: the edited rows showed again on the way back, and went out with the next Save
    * when the reload didn't replace them (an edit meanwhile, a failed load).
    */
@@ -1244,6 +1245,31 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     render();
   }
 
+  /**
+   * What a save wrote, read as a load reads it: "Discard" puts the schema back as the file holds it.
+   * A save that ends with newer edits has no reload to do that, and a discard put the schema back
+   * as it was before the save.
+   */
+  function rememberSavedSchema(raw: string) {
+    let schema: SchemaDocument | null = null;
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+
+      if (parsed && typeof parsed === 'object' && Array.isArray((parsed as SchemaDocument).tags)) {
+        schema = parsed as SchemaDocument;
+      }
+    } catch {
+      // Raw text that isn't a schema: raw mode shows it as it is.
+    }
+
+    loadedSchema = {
+      state: { exists: true, schema, raw },
+      rows: schema ? schema.tags.map((t) => Object.assign({}, t)) : [],
+      rawMode: !schema,
+    };
+  }
+
   async function commitSchemaSave(raw: string) {
     const saveEditSeq = editSeq;
     const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', { raw });
@@ -1261,6 +1287,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // What the file holds now, also with newer edits: the next diff compares with it (it showed
     // the lines just saved as changes again).
     jsonBaseline.schema = raw;
+    rememberSavedSchema(raw);
 
     if (hasNewerEdits) {
       showBanner('warning', message + '<div>Newer edits remain unsaved.</div>', true);

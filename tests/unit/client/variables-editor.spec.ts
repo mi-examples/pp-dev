@@ -1325,6 +1325,61 @@ describe('Variables Editor page', () => {
       dom.close();
     });
 
+    const schemaNames = () =>
+      Array.from(document.querySelectorAll<HTMLInputElement>('tr.schema-row .col-name input')).map((i) => i.value);
+
+    // "Discard" on a tab switch only cleared the dirty flag: back on the tab the edited rows showed,
+    // and went out with the next Save.
+    it('throws a value edit away when it is discarded on a tab switch', async () => {
+      const { dom, pending } = openWithPendingFetches(`http://localhost${VARIABLES_EDITOR_PATH}?tab=values`);
+
+      pending[0]!(valuesResponse('initial'));
+      await flush();
+
+      enter('#content .ve-values-detail input', 'edited');
+      click('#tab-schema');
+      click('.ve-modal-ok');
+      click('#tab-values');
+
+      expect(find<HTMLInputElement>('#content .ve-values-detail input').value).toBe('initial');
+
+      dom.close();
+    });
+
+    // A save that ended with newer edits has no reload: a discard then put the schema back as it was
+    // before that save, and a failed reload left it so, for the next Save to write.
+    it('puts the schema back as the last save wrote it, also with newer edits', async () => {
+      const { dom, pending, fetch } = openWithPendingFetches(`http://localhost${VARIABLES_EDITOR_PATH}?tab=schema`);
+      const tags = [{ name: 'a', tag_source: 'static', tag_type: 'text', additional_options: '' }];
+
+      pending[0]!({ ok: true, json: async () => ({ exists: true, raw: JSON.stringify({ tags }), schema: { tags } }) });
+      await flush();
+
+      const nameInput = 'tr.schema-row[data-row-index="0"] .col-name input';
+
+      enter(nameInput, 'submitted');
+      click('#save-btn');
+      click('.ve-modal-ok');
+      enter(nameInput, 'newer');
+      pending[1]!({ ok: true, json: async () => ({ ok: true, warnings: [] }) });
+      await flush();
+
+      expect(banner()).toContain('Newer edits remain unsaved.');
+
+      click('#tab-values');
+      click('.ve-modal-ok');
+      fetch.mockRejectedValue(new Error('network down'));
+      click('#tab-schema');
+
+      expect(schemaNames()).toEqual(['submitted']);
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      expect(schemaNames()).toEqual(['submitted']);
+
+      dom.close();
+    });
+
     // The save sent the table's rows themselves: typed while the PUT ran, the newer value became
     // the saved baseline, and JSON mode no longer flagged it as changed.
     it('records what was saved, not what was typed while the save ran', async () => {
