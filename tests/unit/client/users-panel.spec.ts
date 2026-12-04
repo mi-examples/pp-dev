@@ -72,7 +72,8 @@ describe('initUsersPanel', () => {
   async function openPopover(hooks?: UsersPanelHooks) {
     const $panel = makePanel();
 
-    initUsersPanel($panel, hooks);
+    // jsdom has no navigation: a reload is a stub unless a test passes its own.
+    initUsersPanel($panel, { reload: vi.fn(), ...hooks });
     $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!.click();
     await flush();
 
@@ -374,6 +375,44 @@ describe('initUsersPanel', () => {
     expect(defaultPuts()).toHaveLength(1);
     expect(defaultPuts()[0]![1]).toMatchObject({ body: JSON.stringify({ name: null }) });
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // Removing localhost's default user makes localhost work as you: the page stayed as the user's.
+  it('reloads localhost when its default user is removed, and only then', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload, confirmModal: async () => true });
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="qa"]')!.click();
+    await flush();
+
+    expect(reload).not.toHaveBeenCalled();
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // A user's host always works as its user: the default changes nothing there.
+  it("keeps a user's tab when the default changes", async () => {
+    const { jsdom } = globalThis as unknown as { jsdom: { reconfigure(opts: { url: string }): void } };
+
+    jsdom.reconfigure({ url: 'http://qa.localhost:3000/' });
+
+    try {
+      const reload = vi.fn();
+      const $panel = await openPopover({ reload });
+      const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
+
+      $you.checked = true;
+      $you.dispatchEvent(new Event('change'));
+      await afterDefaultSwitch();
+
+      expect(defaultPuts()).toHaveLength(1);
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      jsdom.reconfigure({ url: 'http://localhost:3000/' });
+    }
   });
 
   // On localhost working as a saved user the panel looked as it does working as you.

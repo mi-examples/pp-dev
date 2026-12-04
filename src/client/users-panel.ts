@@ -236,6 +236,7 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
   /** The main host (localhost), which works as the default user. */
   const isMainHost = () => !tabUser && window.location.hostname === 'localhost';
+  const reloadPage = () => (hooks?.reload ?? (() => window.location.reload()))();
 
   // localhost working as a saved user stands out as a user's host does, so it is never taken for you.
   const markTab = () => {
@@ -489,6 +490,13 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
             : true;
 
           if (confirmed && (await request('DELETE', `${USERS_API}/${encodeURIComponent(name)}`))) {
+            // localhost worked as the user removed, and works as you now.
+            if (isMainHost() && data?.defaultUser === name) {
+              reloadPage();
+
+              return;
+            }
+
             await refresh();
           }
         } finally {
@@ -508,7 +516,7 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
           // The page was rendered as the user before, and only its new requests went as the new one.
           if (response && isMainHost()) {
-            (hooks?.reload ?? (() => window.location.reload()))();
+            reloadPage();
 
             return;
           }
