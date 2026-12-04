@@ -264,7 +264,7 @@ if ($infoPanel) {
     onReloadVariablesClick: () => startReloadVariablesFlow?.(),
   });
 
-  initUsersPanel($infoPanel, { onOpenChange: (open) => autoHide.keepPeeked(open) });
+  initUsersPanel($infoPanel, { onOpenChange: (open) => autoHide.keepPeeked(open), confirmModal });
   // Within the screen: icons in place of labels when narrow, then a sideways scroll.
   initPanelFit($infoPanel);
 

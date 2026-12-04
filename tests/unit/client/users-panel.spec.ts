@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { getOriginalMeta, getTabUserName, initUsersPanel } from '../../../src/client/users-panel.js';
+import {
+  getOriginalMeta,
+  getTabUserName,
+  initUsersPanel,
+  type UsersPanelHooks,
+} from '../../../src/client/users-panel.js';
 
 /** PP-4597: the dev panel's "Users" popover. */
 
@@ -63,10 +68,10 @@ describe('initUsersPanel', () => {
     vi.restoreAllMocks();
   });
 
-  async function openPopover() {
+  async function openPopover(hooks?: UsersPanelHooks) {
     const $panel = makePanel();
 
-    initUsersPanel($panel);
+    initUsersPanel($panel, hooks);
     $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!.click();
     await flush();
 
@@ -570,6 +575,41 @@ describe('initUsersPanel', () => {
 
     expect(deletes).toHaveLength(1);
     expect($panel.querySelector<HTMLElement>('.pp-dev-info__users-error')?.hidden ?? true).toBe(true);
+  });
+
+  // A click on × removed the user at once, with no way back: its saved token had to be added again.
+  it('asks before removing a user, and removes it only once confirmed', async () => {
+    const confirmModal = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const $panel = await openPopover({ confirmModal });
+    const deletes = () =>
+      fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(confirmModal).toHaveBeenCalledWith(expect.objectContaining({ confirmText: 'Remove viewer' }));
+    expect(deletes()).toHaveLength(0);
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(deletes()).toHaveLength(1);
+  });
+
+  // The confirm sits outside the popover: a click on it, or Escape to close it, closed the popover too.
+  it('stays open while its confirm is answered', async () => {
+    const $panel = await openPopover({ confirmModal: () => new Promise<boolean>(() => {}) });
+    const $overlay = document.createElement('div');
+
+    $overlay.className = 'pp-dev-info__confirm-overlay';
+    $overlay.innerHTML = '<button type="button">Cancel</button>';
+    document.body.appendChild($overlay);
+    $overlay.querySelector('button')!.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    expect($panel.querySelector('.pp-dev-info__settings.pp-dev-info__users')).not.toBeNull();
+
+    $overlay.remove();
   });
 
   it('explains when users are not available', async () => {

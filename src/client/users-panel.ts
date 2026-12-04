@@ -6,6 +6,7 @@
 
 import { MAX_USER_NAME_LENGTH, USER_HOST_SUFFIX, USER_NAME_PATTERN, getUserNameError } from '../shared/user-names.js';
 import { describeTokenSettings } from '../shared/mi-environments.js';
+import type { ConfirmModalOptions } from './sync-button.js';
 
 interface PublicUser {
   name: string;
@@ -119,6 +120,8 @@ async function readError(response: Response): Promise<string> {
 
 export interface UsersPanelHooks {
   onOpenChange?: (open: boolean) => void;
+  /** Asks before a user is removed; without it a user is removed at once. */
+  confirmModal?: (opts: ConfirmModalOptions) => Promise<boolean>;
 }
 
 export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): void {
@@ -150,16 +153,21 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
   // The token user being edited, whose row shows the edit form instead.
   let editing: string | null = null;
 
+  // A confirm the popover asked (removing a user) sits outside it: answering it keeps the popover.
+  const inConfirm = (target: EventTarget | null) =>
+    target instanceof Element && Boolean(target.closest('.pp-dev-info__confirm-overlay'));
+
   const onDocClick = (ev: MouseEvent) => {
     const target = ev.target as Node;
 
-    if ($popover && !$popover.contains(target) && !$btn.contains(target)) {
+    if ($popover && !$popover.contains(target) && !$btn.contains(target) && !inConfirm(target)) {
       close();
     }
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (ev.key === 'Escape') {
+    // Escape in an open confirm closes only the confirm.
+    if (ev.key === 'Escape' && !document.querySelector('.pp-dev-info__confirm-overlay')) {
       close();
     }
   };
@@ -440,7 +448,16 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
         $remove.disabled = true;
 
         try {
-          if (await request('DELETE', `${USERS_API}/${encodeURIComponent(name)}`)) {
+          const confirmed = hooks?.confirmModal
+            ? await hooks.confirmModal({
+                title: 'Remove user',
+                content: `Remove ${name}? Its tabs (${name}${USER_HOST_SUFFIX}) stop working as it.`,
+                confirmText: `Remove ${name}`,
+                cancelText: 'Cancel',
+              })
+            : true;
+
+          if (confirmed && (await request('DELETE', `${USERS_API}/${encodeURIComponent(name)}`))) {
             await refresh();
           }
         } finally {
