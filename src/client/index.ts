@@ -2,7 +2,7 @@
 import './assets/css/client.scss';
 import './index.html';
 import { createPPDevHotContext } from './hot-context.js';
-import { STORAGE_KEYS, getStorageItem, setStorageItem } from './storage.js';
+import { initMinimizeButton } from './minimize-button.js';
 import { createPanelStateController, type PanelStateController } from './panel-state.js';
 import { initDrag, initAutoHide } from './panel-position.js';
 import { initPanelSettings } from './panel-settings.js';
@@ -242,7 +242,6 @@ function confirmModal(opts: ConfirmModalOptions): Promise<boolean> {
 // ── Panel UI: position, auto-hide, hide, minimize ─────────────────────────────
 // Initialized outside the hot-context guard — panel placement and visibility must
 // not depend on the WebSocket transport being available.
-const CLOSED_CLASS = 'closed';
 
 const $infoPanel = document.querySelector<HTMLElement>('.pp-dev-info');
 
@@ -279,42 +278,7 @@ if ($infoPanel) {
   });
 
   // Minimize button; in auto-hide mode it acts as "pin" (disables auto-hide).
-  const $minimizeButtonWrap = $infoPanel.querySelector<HTMLElement>('.pp-dev-info__wrap-btn');
-  const $minimizeButtonSVG = $minimizeButtonWrap?.querySelector('svg');
-
-  if ($minimizeButtonWrap && $minimizeButtonSVG) {
-    let isClosed = getStorageItem(STORAGE_KEYS.closed) === 'true' && !panelController.getState().autoHide;
-
-    const updateTitle = () => {
-      $minimizeButtonWrap.title = panelController!.getState().autoHide ? 'Pin panel' : 'Minimize';
-    };
-
-    updateTitle();
-    panelController.onChange(updateTitle);
-
-    if (isClosed) {
-      $infoPanel.classList.add(CLOSED_CLASS);
-      $minimizeButtonSVG.classList.add(CLOSED_CLASS);
-    }
-
-    $minimizeButtonWrap.addEventListener('click', (e: Event) => {
-      e.preventDefault();
-
-      if (panelController!.getState().autoHide) {
-        isClosed = false;
-        panelController!.setAutoHide(false);
-
-        return;
-      }
-
-      $infoPanel.classList.toggle(CLOSED_CLASS);
-      $minimizeButtonSVG.classList.toggle(CLOSED_CLASS);
-
-      isClosed = !isClosed;
-
-      setStorageItem(STORAGE_KEYS.closed, isClosed ? 'true' : 'false');
-    });
-  }
+  initMinimizeButton($infoPanel, panelController);
 }
 
 // Use Vite's HMR context when available; otherwise fall back to a raw-WebSocket
