@@ -481,6 +481,55 @@ describe('initUsersPanel', () => {
     });
   });
 
+  // The button said nothing of its popover, the focus stayed behind it and was not given back, and
+  // Escape in the edit form closed the whole popover.
+  describe('with the keyboard', () => {
+    const escape = () =>
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+
+    it('says it opens a popover, takes the focus into it and gives it back on Escape', async () => {
+      const $panel = await openPopover();
+      const $btn = $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!;
+      const $popover = $panel.querySelector<HTMLElement>('.pp-dev-info__users')!;
+
+      expect($btn.getAttribute('aria-haspopup')).toBe('dialog');
+      expect($btn.getAttribute('aria-expanded')).toBe('true');
+      expect($popover.getAttribute('role')).toBe('dialog');
+      expect($popover.getAttribute('aria-label')).toBe('Users');
+      expect($popover.contains(document.activeElement)).toBe(true);
+
+      escape();
+
+      expect($panel.querySelector('.pp-dev-info__users')).toBeNull();
+      expect($btn.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe($btn);
+    });
+
+    it('closes only the edit form on Escape in it, back on its Edit button', async () => {
+      const $panel = await openPopover();
+
+      $panel.querySelector<HTMLButtonElement>('[data-edit="viewer"]')!.click();
+      expect(document.activeElement).toBe($panel.querySelector('.pp-dev-info__users-edit-name'));
+
+      escape();
+
+      expect($panel.querySelector('.pp-dev-info__users')).not.toBeNull();
+      expect($panel.querySelector('.pp-dev-info__users-edit')).toBeNull();
+      expect(document.activeElement).toBe($panel.querySelector('[data-edit="viewer"]'));
+    });
+
+    it('goes back to the Edit button on Cancel', async () => {
+      const $panel = await openPopover();
+
+      $panel.querySelector<HTMLButtonElement>('[data-edit="viewer"]')!.click();
+      $panel.querySelector<HTMLButtonElement>('[data-cancel-edit]')!.click();
+
+      expect(document.activeElement).toBe($panel.querySelector('[data-edit="viewer"]'));
+    });
+  });
+
   describe('editing a token user', () => {
     it('offers Edit for token users only', async () => {
       const $panel = await openPopover();

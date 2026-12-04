@@ -7,6 +7,7 @@
 import { MAX_USER_NAME_LENGTH, USER_HOST_SUFFIX, USER_NAME_PATTERN, getUserNameError } from '../shared/user-names.js';
 import { describeTokenSettings } from '../shared/mi-environments.js';
 import type { ConfirmModalOptions } from './sync-button.js';
+import { initPopoverButton, popoverOpened, removePopover } from './popover-focus.js';
 
 interface PublicUser {
   name: string;
@@ -136,6 +137,8 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
     return;
   }
 
+  initPopoverButton($btn);
+
   const tabUser = getTabUserName();
 
   // On a saved user's host the button stands out (the name is in its tooltip and the popover, so a
@@ -175,9 +178,21 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
   const onKeyDown = (ev: KeyboardEvent) => {
     // Escape in an open confirm closes only the confirm.
-    if (ev.key === 'Escape' && !document.querySelector('.pp-dev-info__confirm-overlay')) {
-      close();
+    if (ev.key !== 'Escape' || document.querySelector('.pp-dev-info__confirm-overlay')) {
+      return;
     }
+
+    // Escape in the edit form closes only the form.
+    const $cancelEdit = ev.target instanceof Element ? ev.target.closest('.pp-dev-info__users-edit') : null;
+
+    if ($cancelEdit && $popover?.contains($cancelEdit)) {
+      ev.preventDefault();
+      $cancelEdit.querySelector<HTMLButtonElement>('[data-cancel-edit]')?.click();
+
+      return;
+    }
+
+    close();
   };
 
   const close = () => {
@@ -187,7 +202,7 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
     editing = null;
     window.clearInterval(refreshTimer);
-    $popover.remove();
+    removePopover($btn, $popover);
     $popover = null;
     document.removeEventListener('click', onDocClick, true);
     document.removeEventListener('keydown', onKeyDown, true);
@@ -405,9 +420,15 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
     });
 
     $list.querySelector<HTMLButtonElement>('[data-cancel-edit]')?.addEventListener('click', (ev) => {
+      const name = editing;
+
       ev.preventDefault();
       setError('');
       startEditing(null);
+      // Back to the Edit button the form came from.
+      [...$list.querySelectorAll<HTMLElement>('[data-focus-key]')]
+        .find(($el) => $el.dataset.focusKey === `${name}:edit`)
+        ?.focus();
     });
 
     $list.querySelector<HTMLFormElement>('.pp-dev-info__users-edit')?.addEventListener('submit', async (ev) => {
@@ -721,6 +742,7 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
     // Shown right away from what was loaded with the panel, then brought up to date.
     renderList();
     renderAvailability();
+    popoverOpened($btn, $popover, 'Users');
     refresh();
     // Picks up logins and expired sessions while the popover is open.
     refreshTimer = window.setInterval(refresh, REFRESH_INTERVAL);
