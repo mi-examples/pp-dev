@@ -140,6 +140,23 @@ describe('Request Inspector page', () => {
         return new Response(JSON.stringify({ requests: summaries, total: 2, memoryUsage: 512, maxMemory: 1024 }));
       }
 
+      // Filtered on the server, which keeps more than it lists unfiltered: an older request, '0'.
+      if (url.startsWith('/@api/requests?')) {
+        const query = new URLSearchParams(url.split('?')[1]);
+        const search = query.get('search') ?? '';
+        const method = query.get('method') ?? '';
+        const kept = [{ ...summaries[0]!, id: '0', url: '/old/report' }, ...summaries];
+
+        return new Response(
+          JSON.stringify({
+            requests: kept.filter((r) => r.url.includes(search) && (!method || r.method === method)),
+            total: 3,
+            memoryUsage: 512,
+            maxMemory: 1024,
+          }),
+        );
+      }
+
       return new Response(JSON.stringify(entry));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -181,6 +198,19 @@ describe('Request Inspector page', () => {
 
     expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
       '1',
+    ]);
+  });
+
+  it('finds a request older than the latest ones listed, filtering on the server', async () => {
+    const search = $('#search-input') as HTMLInputElement;
+
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledWith('/@api/requests?search=%2Fold');
+    expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
+      '0',
     ]);
   });
 

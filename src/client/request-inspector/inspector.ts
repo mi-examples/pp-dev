@@ -123,16 +123,39 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
     detailEmpty.style.display = 'flex';
   };
 
+  let listSeq = 0;
+
   const fetchList = async () => {
+    const seq = ++listSeq;
+    // The server lists the latest 500 of the requests it keeps: filtered by URL and method there,
+    // an older request is found too, not only among those 500.
+    const params = new URLSearchParams();
+
+    if (searchInput.value) {
+      params.set('search', searchInput.value);
+    }
+
+    if (methodSelect.value) {
+      params.set('method', methodSelect.value);
+    }
+
+    const query = params.toString();
+
     try {
-      const data = (await (await fetch('/@api/requests')).json()) as ListResponse;
+      const data = (await (await fetch('/@api/requests' + (query ? '?' + query : ''))).json()) as ListResponse;
+
+      // The filter changed meanwhile: a later request lists for it.
+      if (seq !== listSeq) {
+        return;
+      }
 
       allRequests = data.requests || [];
       updateStats(data);
       updateUserOptions();
       applyFilter();
 
-      if (selectedId && !allRequests.find((r) => r.id === selectedId)) {
+      // Not listed because filtered out: still kept, so still shown.
+      if (selectedId && !query && !allRequests.find((r) => r.id === selectedId)) {
         selectedId = null;
         showDetailEmpty();
       }
@@ -341,8 +364,14 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   };
 
   document.addEventListener('click', onClick);
-  filterBar.addEventListener('input', applyFilter);
-  filterBar.addEventListener('change', applyFilter);
+
+  const onFilter = () => {
+    applyFilter();
+    void fetchList();
+  };
+
+  filterBar.addEventListener('input', onFilter);
+  filterBar.addEventListener('change', onFilter);
 
   showTheme(getStoredTheme());
   void fetchList();
