@@ -1536,6 +1536,30 @@ describe('Variables Editor page', () => {
       dom.close();
     });
 
+    // A single select showed its first option for an item without a value, and picking that option
+    // changed nothing: the item was saved with "" while the editor showed "a".
+    it("shows a list item's select as empty, or with its own value, when it holds no option", async () => {
+      const columns = [{ name: 'kind', type: 'select', options: ['a', 'b'] }];
+      const { dom } = await openValues(
+        [{ name: 'Rows', tag_type: 'list', tag_source: 'static', additional_options: columns }],
+        [{ name: 'Rows', value: '[{"label":"no kind"},{"kind":"old"}]' }],
+      );
+      const select = (item: number) =>
+        document.querySelector<HTMLSelectElement>(
+          `[data-action="list-item-select"][data-item="${item}"][data-column="kind"]`,
+        )!;
+
+      expect(select(0).value).toBe('');
+      expect(select(1).value).toBe('old');
+      expect(select(1).selectedOptions[0]!.textContent).toBe('old (not an option)');
+
+      enter('[data-action="list-item-select"][data-item="0"][data-column="kind"]', 'a', 'change');
+
+      expect(rawValues()).toEqual([{ name: 'Rows', value: [{ label: 'no kind', kind: 'a' }, { kind: 'old' }] }]);
+
+      dom.close();
+    });
+
     it('removes an item of a list, of objects and of plain strings', async () => {
       const { dom } = await openValues(
         [

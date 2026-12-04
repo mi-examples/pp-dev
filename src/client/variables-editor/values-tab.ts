@@ -301,18 +301,32 @@ function listItemFieldsHtml(config: ListColumn[] | null, item: unknown, i: numbe
         // <option> value and its label.
         const opts = (Array.isArray(col.options) ? col.options : []).map(normalizeOptionEntry);
         const selected = isMulti ? val.split(',').filter(Boolean) : [val];
-        const optionsHtml = opts
-          .map(
-            (o) =>
-              '<option value="' +
-              escapeHtml(o.id) +
-              '"' +
-              (selected.indexOf(o.id) !== -1 ? ' selected' : '') +
-              '>' +
-              escapeHtml(o.text) +
-              '</option>',
-          )
-          .join('');
+        // A single select shows its first option when none is selected, though the item keeps an
+        // empty value (a new item, a missing key), and picking the option it shows changes
+        // nothing. An empty choice, and the item's own value when it isn't an option, say what is
+        // stored.
+        const extraHtml = isMulti
+          ? ''
+          : '<option value=""' +
+            (val ? '' : ' selected') +
+            '>—</option>' +
+            (val && !opts.some((o) => o.id === val)
+              ? '<option value="' + escapeHtml(val) + '" selected>' + escapeHtml(val) + ' (not an option)</option>'
+              : '');
+        const optionsHtml =
+          extraHtml +
+          opts
+            .map(
+              (o) =>
+                '<option value="' +
+                escapeHtml(o.id) +
+                '"' +
+                (selected.indexOf(o.id) !== -1 ? ' selected' : '') +
+                '>' +
+                escapeHtml(o.text) +
+                '</option>',
+            )
+            .join('');
 
         return (
           '<div class="ve-values-field">' +
