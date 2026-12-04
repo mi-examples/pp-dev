@@ -269,7 +269,9 @@ if ($infoPanel) {
   initPanelFit($infoPanel);
 
   panelController.onChange((state) => {
-    if (!state.autoHide) {
+    if (state.autoHide) {
+      autoHide.refresh();
+    } else {
       $infoPanel.classList.remove('is-peeking');
     }
 
