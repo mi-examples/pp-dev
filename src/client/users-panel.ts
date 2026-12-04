@@ -35,6 +35,9 @@ interface UsersResponse {
 const USERS_API = '/@api/users';
 const REFRESH_INTERVAL = 3000;
 
+/** How long a default pick waits for the next one: arrow keys move through the radios one change at a time. */
+export const DEFAULT_SWITCH_DELAY = 400;
+
 // The server's name rules (src/shared/user-names.ts), not a copy of them.
 const USER_HOST_REGEXP = new RegExp(`^(${USER_NAME_PATTERN})${USER_HOST_SUFFIX.replace('.', '\\.')}$`);
 
@@ -120,6 +123,8 @@ async function readError(response: Response): Promise<string> {
 
 export interface UsersPanelHooks {
   onOpenChange?: (open: boolean) => void;
+  /** Reloads the page once localhost works as another user; `window.location.reload` by default. */
+  reload?: () => void;
   /** Asks before a user is removed; without it a user is removed at once. */
   confirmModal?: (opts: ConfirmModalOptions) => Promise<boolean>;
 }
@@ -141,8 +146,11 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
     $btn.setAttribute('aria-label', `Users (this tab works as ${tabUser})`);
   }
 
+  const btnTitle = $btn.title;
+  const btnLabel = $btn.getAttribute('aria-label');
   let $popover: HTMLDivElement | null = null;
   let refreshTimer: number | undefined;
+  let defaultTimer: number | undefined;
   let addKind: PublicUser['kind'] = 'token';
   let data: UsersResponse | null = null;
   // What the list shows now, so a refresh with the same data leaves it (and the focus) alone.
@@ -225,6 +233,29 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
    */
   const getCurrentUser = (): string | undefined =>
     tabUser ?? (window.location.hostname === 'localhost' ? data?.defaultUser : null) ?? undefined;
+
+  /** The main host (localhost), which works as the default user. */
+  const isMainHost = () => !tabUser && window.location.hostname === 'localhost';
+
+  // localhost working as a saved user stands out as a user's host does, so it is never taken for you.
+  const markTab = () => {
+    if (!isMainHost()) {
+      return;
+    }
+
+    const user = getCurrentUser();
+
+    $panel.classList.toggle('pp-dev-info--user-tab', Boolean(user));
+    $btn.title = user ? `This tab works as ${user}. Users…` : btnTitle;
+
+    if (user) {
+      $btn.setAttribute('aria-label', `Users (this tab works as ${user})`);
+    } else if (btnLabel === null) {
+      $btn.removeAttribute('aria-label');
+    } else {
+      $btn.setAttribute('aria-label', btnLabel);
+    }
+  };
 
   const renderList = () => {
     const $list = $popover?.querySelector<HTMLElement>('.pp-dev-info__users-list');
@@ -467,11 +498,25 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
     });
 
     $list.querySelectorAll<HTMLInputElement>('.pp-dev-info__users-default').forEach(($radio) => {
-      $radio.addEventListener('change', async () => {
-        await request('PUT', `${USERS_API}/default`, { name: $radio.value || null });
-        // Redrawn even if refused: the radio the click checked must go back.
-        renderedData = '';
-        await refresh();
+      $radio.addEventListener('change', () => {
+        const name = $radio.value || null;
+
+        // The last of quick picks only (arrow keys): each sent its PUT, and each would reload.
+        window.clearTimeout(defaultTimer);
+        defaultTimer = window.setTimeout(async () => {
+          const response = await request('PUT', `${USERS_API}/default`, { name });
+
+          // The page was rendered as the user before, and only its new requests went as the new one.
+          if (response && isMainHost()) {
+            (hooks?.reload ?? (() => window.location.reload()))();
+
+            return;
+          }
+
+          // Redrawn even if refused: the radio the click checked must go back.
+          renderedData = '';
+          await refresh();
+        }, DEFAULT_SWITCH_DELAY);
       });
     });
   };
@@ -521,6 +566,7 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
       }
 
       data = loaded;
+      markTab();
       renderList();
       renderAvailability();
     } catch {

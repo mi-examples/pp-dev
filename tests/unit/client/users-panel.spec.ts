@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  DEFAULT_SWITCH_DELAY,
   getOriginalMeta,
   getTabUserName,
   initUsersPanel,
@@ -315,43 +316,52 @@ describe('initUsersPanel', () => {
     expect($error.textContent).toBe('A user named "viewer" already exists');
   });
 
-  it('switches the default user', async () => {
-    const $panel = await openPopover();
+  const afterDefaultSwitch = () => new Promise((resolve) => setTimeout(resolve, DEFAULT_SWITCH_DELAY + 50));
+  const defaultPuts = () =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) => url === '/@api/users/default' && (init as RequestInit)?.method === 'PUT',
+    );
+
+  // The page was rendered as the user before, and only its new requests went as the new one.
+  it('switches the default user, and reloads localhost to show the page as that user', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
     const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
 
     $you.checked = true;
     $you.dispatchEvent(new Event('change'));
-    await flush();
+    await afterDefaultSwitch();
 
     expect(fetchMock).toHaveBeenCalledWith(
       '/@api/users/default',
       expect.objectContaining({ method: 'PUT', body: JSON.stringify({ name: null }) }),
     );
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  // Two quick switches sent two PUTs and two refreshes; the first refresh's answer, arriving last,
-  // drew the default of the first switch (until the 3-second refresh put it right).
-  it('shows the default of the later of two quick switches, whichever answer comes first', async () => {
-    const $panel = await openPopover();
-    let answerFirst: (() => void) | undefined;
-    let refreshes = 0;
+  it('keeps the page when the server refuses the switch', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
 
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === 'PUT') {
-        return json(200, { ok: true });
-      }
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? json(409, { error: 'No' }) : json(200, usersResponse),
+    );
 
-      if (++refreshes === 1) {
-        await new Promise<void>((resolve) => {
-          answerFirst = resolve;
-        });
+    const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
 
-        return json(200, { ...usersResponse, defaultUser: 'qa' });
-      }
+    $you.checked = true;
+    $you.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+    await flush();
 
-      return json(200, { ...usersResponse, defaultUser: null });
-    });
+    expect(reload).not.toHaveBeenCalled();
+    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default:checked')!.value).toBe('viewer');
+  });
 
+  // Arrow keys move through the radios one change at a time: each sent a PUT, and each would reload.
+  it('sends only the last of quick picks', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
     const $qa = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value="qa"]')!;
     const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
 
@@ -359,18 +369,28 @@ describe('initUsersPanel', () => {
     $qa.dispatchEvent(new Event('change'));
     $you.checked = true;
     $you.dispatchEvent(new Event('change'));
-    await flush();
+    await afterDefaultSwitch();
+
+    expect(defaultPuts()).toHaveLength(1);
+    expect(defaultPuts()[0]![1]).toMatchObject({ body: JSON.stringify({ name: null }) });
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // On localhost working as a saved user the panel looked as it does working as you.
+  it('marks the panel on localhost while it works as a saved user', async () => {
+    const $panel = await openPopover();
+    const $btn = $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!;
+
+    expect($panel.classList.contains('pp-dev-info--user-tab')).toBe(true);
+    expect($btn.title).toBe('This tab works as viewer. Users…');
+
+    fetchMock.mockImplementation(async () => json(200, { ...usersResponse, defaultUser: null }));
+    $btn.click();
+    $btn.click();
     await flush();
 
-    expect(refreshes).toBe(2);
-    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!.checked).toBe(true);
-
-    answerFirst!();
-    await flush();
-    await flush();
-
-    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!.checked).toBe(true);
-    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value="qa"]')!.checked).toBe(false);
+    expect($panel.classList.contains('pp-dev-info--user-tab')).toBe(false);
+    expect($btn.title).not.toContain('works as');
   });
 
   describe('refreshing while open', () => {
