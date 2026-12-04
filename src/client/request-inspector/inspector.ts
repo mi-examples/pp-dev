@@ -89,7 +89,18 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
     userSelect.value = current === ORIGINAL_USER || names.includes(current) ? current : '';
   };
 
+  // What the list shows: a poll that brings nothing new leaves it, and the row with the focus, alone.
+  let renderedList = '';
+
   const renderList = () => {
+    const html = renderListHtml(filteredRequests, selectedId);
+
+    if (html === renderedList) {
+      return;
+    }
+
+    renderedList = html;
+
     const atBottom = listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 16;
 
     // The row with the keyboard focus keeps it through a redraw (the list is polled).
@@ -98,7 +109,7 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
         ? document.activeElement.dataset.id
         : undefined;
 
-    listEl.innerHTML = renderListHtml(filteredRequests, selectedId);
+    listEl.innerHTML = html;
 
     if (focusedId !== undefined) {
       Array.from(listEl.querySelectorAll<HTMLElement>('.req-item'))

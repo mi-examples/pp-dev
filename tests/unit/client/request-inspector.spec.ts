@@ -250,6 +250,20 @@ describe('Request Inspector page', () => {
     expect(document.activeElement).toBe(row());
   });
 
+  // Each poll drew the list again, the same rows included: the row with the focus was a new element
+  // every two seconds, announced again by a screen reader.
+  it('leaves the rows alone when a refresh brings nothing new', async () => {
+    const row = $('.req-item[data-id="1"]') as HTMLElement;
+
+    row.focus();
+    $('#method-select')!.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect($('.req-item[data-id="1"]')).toBe(row);
+    expect(document.activeElement).toBe(row);
+  });
+
   it('shows a request when its row is clicked', async () => {
     click($('.req-item[data-id="1"] .req-url'));
     await flush();
