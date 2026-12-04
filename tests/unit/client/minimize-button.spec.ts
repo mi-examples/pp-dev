@@ -8,7 +8,7 @@ import { createPanelStateController } from '../../../src/client/panel-state.js';
 // The panel's real markup, its EJS tags (conditions, values) dropped: every control there is.
 const PANEL_HTML = fs
   .readFileSync(path.resolve(__dirname, '../../../src/client/index.html'), 'utf-8')
-  .replace(/{%[sS]*?%}/g, '');
+  .replace(/\{%[\s\S]*?%\}/g, '');
 
 /**
  * The minimize button was a `div` the keyboard could not reach (no role, no tabindex, no keys), and
@@ -50,6 +50,8 @@ describe('the minimize button', () => {
   it('is a button the keyboard reaches', () => {
     const { $button } = makePanel();
 
+    // The fixture is the markup, no template tag left in it.
+    expect(document.body.innerHTML).not.toContain('{%');
     expect($button.getAttribute('role')).toBe('button');
     expect($button.tabIndex).toBe(0);
     expect($button.getAttribute('aria-label')).toBe('Minimize');
