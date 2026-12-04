@@ -10,7 +10,8 @@ import { initPanelFit } from './panel-fit.js';
 import { initUsersPanel } from './users-panel.js';
 import { initTheme } from './theme.js';
 import { createPopupElement, startAutoDismiss, type InfoPopupOptions } from './popup.js';
-import { initSyncButton, type ConfirmModalOptions } from './sync-button.js';
+import { initSyncButton } from './sync-button.js';
+import { confirmModal, closeAllConfirmModals } from './confirm-modal.js';
 import { initEnvSwitcher } from './env-switcher.js';
 import { initReloadVariables } from './reload-variables.js';
 
@@ -22,26 +23,6 @@ let activePopups = 0;
 const POPUP_OFFSET = 10;
 const POPUP_HEIGHT = 100;
 const ANIMATION_DURATION = 300;
-const CONFIRM_MODAL_OVERLAY_CLASS = 'pp-dev-info__confirm-overlay';
-
-const activeConfirmModals = new Map<
-  HTMLDivElement,
-  { resolve: (value: boolean) => void; onKeyDown: (event: KeyboardEvent) => void }
->();
-
-function teardownConfirmModal(overlay: HTMLDivElement, result: boolean) {
-  const entry = activeConfirmModals.get(overlay);
-
-  if (!entry) {
-    return;
-  }
-
-  document.removeEventListener('keydown', entry.onKeyDown);
-
-  activeConfirmModals.delete(overlay);
-  overlay.remove();
-  entry.resolve(result);
-}
 
 let panelController: PanelStateController | null = null;
 let startReloadVariablesFlow: (() => void) | null = null;
@@ -147,81 +128,6 @@ function infoPopup(opts: InfoPopupOptions): { close: () => void } {
   }
 
   return { close: removePopup };
-}
-
-function closeAllConfirmModals() {
-  for (const overlay of [...activeConfirmModals.keys()]) {
-    teardownConfirmModal(overlay, false);
-  }
-}
-
-function confirmModal(opts: ConfirmModalOptions): Promise<boolean> {
-  closeAllConfirmModals();
-
-  return new Promise<boolean>((resolve) => {
-    const $overlay = document.createElement('div');
-
-    $overlay.classList.add('pp-dev-info-namespace', CONFIRM_MODAL_OVERLAY_CLASS);
-
-    const $confirm = document.createElement('div');
-
-    $confirm.classList.add('pp-dev-info__confirm');
-
-    const $title = document.createElement('div');
-
-    $title.classList.add('pp-dev-info__confirm-title');
-    $title.textContent = opts.title;
-
-    const $content = document.createElement('div');
-
-    $content.classList.add('pp-dev-info__confirm-content');
-    $content.textContent = opts.content;
-
-    const $actions = document.createElement('div');
-
-    $actions.classList.add('pp-dev-info__confirm-actions');
-
-    const $cancelButton = document.createElement('button');
-
-    $cancelButton.type = 'button';
-    $cancelButton.classList.add('pp-dev-info__confirm-btn', 'pp-dev-info__confirm-btn--cancel');
-    $cancelButton.textContent = opts.cancelText;
-
-    const $confirmButton = document.createElement('button');
-
-    $confirmButton.type = 'button';
-    $confirmButton.classList.add('pp-dev-info__confirm-btn', 'pp-dev-info__confirm-btn--confirm');
-    $confirmButton.textContent = opts.confirmText;
-
-    $actions.append($cancelButton, $confirmButton);
-    $confirm.append($title, $content, $actions);
-    $overlay.appendChild($confirm);
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        teardownConfirmModal($overlay, false);
-      }
-    };
-
-    activeConfirmModals.set($overlay, { resolve, onKeyDown });
-
-    $confirmButton.addEventListener('click', () => {
-      teardownConfirmModal($overlay, true);
-    });
-
-    $cancelButton.addEventListener('click', () => {
-      teardownConfirmModal($overlay, false);
-    });
-
-    $overlay.addEventListener('click', (event) => {
-      if (event.target === $overlay) {
-        teardownConfirmModal($overlay, false);
-      }
-    });
-
-    document.addEventListener('keydown', onKeyDown);
-    document.body.appendChild($overlay);
-  });
 }
 
 // ── Inspector console banner ──────────────────────────────────────────────────

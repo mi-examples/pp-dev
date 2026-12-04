@@ -26,19 +26,33 @@ describe('dev panel reset styles', () => {
   });
 
   // jsdom matches :focus-visible, but leaves it out of computed styles: the rules that match say it.
-  it('outlines the control with the keyboard focus', () => {
-    const button = document.getElementById('button')!;
+  const focusOutlines = (id: string) => {
+    const button = document.getElementById(id)!;
     const rules = Array.from(document.styleSheets).flatMap((sheet) => Array.from(sheet.cssRules));
 
     button.focus();
 
-    const outlines = rules
+    return rules
       .filter(
         (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText.includes(':focus-visible'),
       )
       .filter((rule) => button.matches(rule.selectorText))
       .map((rule) => rule.style.outline);
+  };
 
-    expect(outlines).toEqual([expect.stringContaining('solid')]);
+  it('outlines the control with the keyboard focus', () => {
+    expect(focusOutlines('button')).toEqual([expect.stringContaining('solid')]);
+  });
+
+  // The confirm modal sits outside the panel, where the page's styles reach its buttons.
+  it("outlines the confirm modal's button with the keyboard focus", () => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div class="pp-dev-info-namespace pp-dev-info__confirm-overlay"><div class="pp-dev-info__confirm">' +
+        '<button type="button" id="confirm" class="pp-dev-info__confirm-btn pp-dev-info__confirm-btn--confirm">OK</button>' +
+        '</div></div>',
+    );
+
+    expect(focusOutlines('confirm')).toEqual([expect.stringContaining('solid')]);
   });
 });

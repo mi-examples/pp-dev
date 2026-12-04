@@ -325,6 +325,12 @@ $pp-dev-dark-colors: (
       &:hover {
         opacity: 0.9;
       }
+
+      // The page's own styles may take the outline away: the button with the keyboard focus shows one.
+      &:focus-visible {
+        outline: 2px solid var(--pp-dev-info-color-primary);
+        outline-offset: 2px;
+      }
     }
   }
 
