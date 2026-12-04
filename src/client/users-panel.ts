@@ -696,7 +696,7 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
         <div class="pp-dev-info__settings-hint pp-dev-info__users-kind-hint"></div>
       </form>
       <div class="pp-dev-info__users-error" role="alert" hidden></div>
-      <div class="pp-dev-info__settings-hint">Each user opens on <code>&lt;name&gt;.localhost</code> and is kept until the dev server stops.</div>
+      <div class="pp-dev-info__settings-hint">Each user opens on <code>&lt;name&gt;.localhost</code> and stays with the MI instance it was added for.</div>
     `;
 
     $popover.querySelectorAll<HTMLButtonElement>('.pp-dev-info__users-kind').forEach(($kind) => {

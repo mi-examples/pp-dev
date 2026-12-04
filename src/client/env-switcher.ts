@@ -53,6 +53,8 @@ export async function initEnvSwitcher(
   let shown = '';
   /** Between `vite:ws:disconnect` and the next `vite:ws:connect`. */
   let disconnected = false;
+  /** What a switch does to the users and the login on localhost, from the server's last answer. */
+  let keepsUsers: boolean | undefined;
 
   /**
    * A page served in one environment by a server that works with another now (a switch it missed)
@@ -122,11 +124,21 @@ export async function initEnvSwitcher(
     });
   };
 
+  // A switch to another MI URL took every saved user and the login on localhost away without a word.
+  const usersNote = () =>
+    keepsUsers === true
+      ? ' Saved users and your login on localhost stay with their MI instance: another MI URL starts without them, and they are back once you switch back.'
+      : keepsUsers === false
+        ? ' Users added in the panel and your login on localhost do not survive the restart (users.persist keeps token users).'
+        : '';
+
   /**
    * The list in place of the name: with more than one environment, where the server can restart.
    * Made again when a restart (a config change) brings other choices, and the name back without any.
    */
   const build = (data: EnvironmentResponse) => {
+    keepsUsers = data.switchKeepsUsers;
+
     const offers = Array.isArray(data.environments) && data.environments.length > 1 && data.canSwitch !== false;
     const choices = offers ? JSON.stringify(data.environments) : '';
 
@@ -177,7 +189,7 @@ export async function initEnvSwitcher(
 
       const confirmed = await deps.confirmModal({
         title: 'Switch MI environment',
-        content: `Restart the dev server in ${name}? Every tab of it reloads; the choice lasts until pp-dev stops.`,
+        content: `Restart the dev server in ${name}? Every tab of it reloads; the choice lasts until pp-dev stops.${usersNote()}`,
         confirmText: `Switch to ${name}`,
         cancelText: 'Cancel',
       });
