@@ -636,6 +636,11 @@ $pp-dev-dark-colors: (
     &__settings {
       position: absolute;
       min-width: 216px;
+      // The panel's height, the 8px gap and 8px to the far edge: a short window (DevTools docked
+      // below) cut off the popover's far end, which could not be reached.
+      max-height: calc(100vh - #{$pp-dev-height + 16px});
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 12px;
       display: flex;
       flex-direction: column;
