@@ -21,7 +21,7 @@ type WithHandler = typeof globalThis & { [HANDLER_KEY]?: EnvSwitchHandler; [KEEP
 /**
  * The command's way to restart in another environment; `undefined` takes it back. `keepsUsers`: the
  * restart keeps the users added in the panel and the login on localhost with their MI instance (`pp-dev`
- * restarts in the same process); a new server process (`pp-dev next`) starts without them.
+ * restarts in the same process; `pp-dev next` hands them to its new server process through its supervisor).
  */
 export function setEnvSwitchHandler(
   handler: EnvSwitchHandler | undefined,

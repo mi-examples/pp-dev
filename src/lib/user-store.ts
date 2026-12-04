@@ -14,13 +14,19 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { UserRegistry, getUserNameError, userRegistry, type UserRegistryState } from './user-registry.js';
+import {
+  UserRegistry,
+  getUserNameError,
+  userRegistry,
+  type UserRegistryHandoff,
+  type UserRegistryState,
+} from './user-registry.js';
 import { checkUserToken, type TokenCheck } from './mi-identity.js';
 import type { MiAPI } from './pp.middleware.js';
 import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
 import { writeFileAtomicSync } from './helpers/atomic-file.helper.js';
-import { originalSession, type SavedOriginalSession } from './original-session.js';
+import { originalSession, type OriginalSessionHandoff, type SavedOriginalSession } from './original-session.js';
 import { describeTokenSettings, miInstanceKey } from '../shared/mi-environments.js';
 
 const STORE_VERSION = 1;
@@ -300,6 +306,35 @@ export function restoreUsersState(state: UsersState): void {
     stopKeeping(userRegistry);
     keepingWith = undefined;
   }
+}
+
+/**
+ * The users added in the dev panel and the login on localhost, with those kept for other MI instances,
+ * as plain data (see {@link handOffUsers}). It holds API tokens and MI sessions: it only ever goes over
+ * the IPC channel between `pp-dev next`'s server processes and their supervisor, never into an
+ * environment variable, a command line, a file or a log.
+ */
+export interface UsersHandoff {
+  registry: UserRegistryHandoff;
+  session: OriginalSessionHandoff;
+}
+
+/**
+ * What a `pp-dev next` server process hands to the next one (PP-4840): each restart (a config change,
+ * a switch of the MI environment) starts a new process, whose users would otherwise start empty.
+ */
+export function handOffUsers(): UsersHandoff {
+  return { registry: userRegistry.handOff(), session: originalSession.handOff() };
+}
+
+/**
+ * Takes over what {@link handOffUsers} gave in the process before, before this one sets up: its setup
+ * then keeps them with their MI instance as a restart in one process does (`pp-dev`), and brings back
+ * what was kept for its own. `users.persist` restores no user twice: names present are skipped.
+ */
+export function takeOverUsers(handoff: UsersHandoff): void {
+  userRegistry.takeOver(handoff.registry);
+  originalSession.takeOver(handoff.session);
 }
 
 /**

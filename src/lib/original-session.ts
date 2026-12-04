@@ -60,6 +60,12 @@ export interface SavedOriginalSession {
   superseded: string[];
 }
 
+/** What {@link OriginalSession.handOff} gives: the login of now, and those kept for other instances. */
+export interface OriginalSessionHandoff {
+  current: SavedOriginalSession;
+  kept: [string, SavedOriginalSession][];
+}
+
 export class OriginalSession {
   /** The MI instance the login and the check are of ({@link bind}); `undefined` until one is bound. */
   #instance: string | undefined;
@@ -251,6 +257,33 @@ export class OriginalSession {
   restoreState(saved: SavedOriginalSession): void {
     this.#keepFor(saved.instance);
     this.#putBack(saved);
+  }
+
+  /**
+   * The login and those kept for other MI instances, as plain data, for {@link takeOver} in another
+   * process: `pp-dev next` starts a new server process on a restart (PP-4840). Without how they are
+   * checked: the new process checks them with its own MiAPI, once its proxy binds the login.
+   */
+  handOff(): OriginalSessionHandoff {
+    const plain = (saved: SavedOriginalSession): SavedOriginalSession => ({ ...saved, check: undefined });
+
+    return {
+      current: plain(this.saveState()),
+      kept: [...this.#kept].map(([instance, saved]) => [instance, plain(saved)]),
+    };
+  }
+
+  /**
+   * Takes over what {@link handOff} gave, in place of whatever this login was: in a server process that
+   * has not bound it yet. Its proxy binds it after, which keeps it for its instance when it is another.
+   */
+  takeOver(handoff: OriginalSessionHandoff): void {
+    this.#kept.clear();
+    this.#putBack({ ...handoff.current, check: undefined });
+
+    for (const [instance, saved] of handoff.kept) {
+      this.#kept.set(instance, { ...saved, check: undefined });
+    }
   }
 
   #putBack(saved: SavedOriginalSession): void {

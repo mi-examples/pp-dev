@@ -9,6 +9,8 @@ import {
   SUPERVISOR_ENV_SWITCH_MESSAGE,
   SUPERVISOR_READY_MESSAGE,
   SUPERVISOR_SHUTDOWN_MESSAGE,
+  SUPERVISOR_USERS_MESSAGE,
+  SUPERVISOR_USERS_REQUEST_MESSAGE,
   type SupervisorMessage,
 } from '../lib/process-handlers.js';
 import type { EnvSwitchResult } from '../lib/env-switch.js';
@@ -28,8 +30,10 @@ import {
  * pid), so after an edit of `pp-dev.config.*` under a `withPPDev()` layout, or of `next.config.*`,
  * the restarted server got the first config back, backend URL and base path included.
  *
- * The process started by the user (the supervisor) watches the config files and keeps no server
- * state; the server process reports readiness and takes the shutdown request over IPC. A broken
+ * The process started by the user (the supervisor) watches the config files; the server process
+ * reports readiness and takes the shutdown request over IPC. Of the server's state the supervisor
+ * keeps one thing, without reading it: the users added in the dev panel and the login on localhost,
+ * which it asks the running server for before it stops it and hands to the next one (PP-4840). A broken
  * or invalid `pp-dev.config.*` is caught here before the running server is stopped, and a server
  * process that fails to start after a change (or could not be started at all) leaves the supervisor
  * waiting for the next change, instead of taking the session down.
@@ -99,6 +103,66 @@ export function onUnrequestedEnvSwitchFailure(
   return () => proc.off('message', onMessage);
 }
 
+/**
+ * In a new server process, before it sets up: the users added in the dev panel and the login on
+ * localhost of the server process before it (PP-4840), which the supervisor asked that one for before
+ * it stopped it. `undefined` for none: the first server process, no supervisor, or no answer in
+ * `timeoutMs` (the server starts without them, as it did before they were handed over).
+ */
+export function takeUsersFromSupervisor(
+  proc: Pick<NodeJS.Process, 'on' | 'off' | 'send'> = process,
+  timeoutMs = 5000,
+): Promise<unknown> {
+  if (typeof proc.send !== 'function') {
+    return Promise.resolve(undefined);
+  }
+
+  return new Promise<unknown>((resolve) => {
+    const done = (users: unknown) => {
+      clearTimeout(timer);
+      proc.off('message', onMessage);
+      resolve(users ?? undefined);
+    };
+    const onMessage = (message: SupervisorMessage) => {
+      if (message?.type === SUPERVISOR_USERS_MESSAGE) {
+        done(message.users);
+      }
+    };
+    const timer = setTimeout(() => done(undefined), timeoutMs);
+
+    proc.on('message', onMessage);
+    // A channel that cannot take it: the supervisor is gone, and its disconnect ends this process.
+    proc.send!({ type: SUPERVISOR_USERS_REQUEST_MESSAGE } satisfies SupervisorMessage, (error: Error | null) => {
+      if (error) {
+        done(undefined);
+      }
+    });
+  });
+}
+
+/**
+ * In a server process: answers the supervisor's requests for the users (`handOff`, see
+ * {@link takeUsersFromSupervisor}). Returns a function that stops answering. A no-op without a supervisor.
+ */
+export function answerUsersRequests(
+  handOff: () => unknown,
+  proc: Pick<NodeJS.Process, 'on' | 'off' | 'send'> = process,
+): () => void {
+  if (typeof proc.send !== 'function') {
+    return () => {};
+  }
+
+  const onMessage = (message: SupervisorMessage) => {
+    if (message?.type === SUPERVISOR_USERS_REQUEST_MESSAGE) {
+      proc.send!({ type: SUPERVISOR_USERS_MESSAGE, users: handOff() } satisfies SupervisorMessage, () => {});
+    }
+  };
+
+  proc.on('message', onMessage);
+
+  return () => proc.off('message', onMessage);
+}
+
 /** What the supervisor needs of a server process; `ChildProcess` as started by {@link forkNextServer}. */
 export type NextServerProcess = Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'send' | 'kill' | 'on' | 'off'>;
 
@@ -126,6 +190,11 @@ export interface NextSupervisorOptions {
   ) => ConfigWatcher;
   /** How long a server process may take to stop before it is killed. @default 10000 */
   stopTimeoutMs?: number;
+  /**
+   * How long the running server process may take to hand over its users before it is stopped
+   * without (the next one gets those the supervisor had). @default 3000
+   */
+  usersTimeoutMs?: number;
   /** For tests. @default process */
   processRef?: Pick<NodeJS.Process, 'on' | 'exit'>;
 }
@@ -197,6 +266,7 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
     startServerProcess = forkNextServer,
     createWatcher = createConfigWatcher,
     stopTimeoutMs = 10_000,
+    usersTimeoutMs = 3000,
     processRef = process,
   } = options;
 
@@ -208,6 +278,13 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
   let watcher: ConfigWatcher | null = null;
   let stopping: Promise<number | null> | null = null;
   let shuttingDown = false;
+  /**
+   * The users added in the dev panel and the login on localhost of the last server process stopped for
+   * a restart, for the next one (PP-4840); `null` before any. Kept until another server process hands
+   * over its own: one that did not start (a failed switch) leaves them for the one started again.
+   * Holds API tokens and MI sessions: never read or logged here.
+   */
+  let users: unknown = null;
 
   return new Promise<void>(() => {
     const exit = async (code: number) => {
@@ -260,6 +337,43 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
       return stopping;
     };
 
+    /**
+     * Asks the running server process for its users before it is stopped for a restart. One that is not
+     * listening yet has not taken over those of the one before (they stay as they are), and one that
+     * does not answer in time, or exits, is stopped all the same.
+     */
+    const takeUsers = (): Promise<void> => {
+      const proc = server;
+
+      if (!proc || !ready) {
+        return Promise.resolve();
+      }
+
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          proc.off('message', onMessage);
+          proc.off('exit', done);
+          resolve();
+        };
+        const onMessage = (message: SupervisorMessage) => {
+          if (message?.type === SUPERVISOR_USERS_MESSAGE) {
+            users = message.users ?? users;
+            done();
+          }
+        };
+        const timer = setTimeout(done, usersTimeoutMs);
+
+        proc.on('message', onMessage);
+        proc.on('exit', done);
+        proc.send({ type: SUPERVISOR_USERS_REQUEST_MESSAGE } satisfies SupervisorMessage, (error) => {
+          if (error) {
+            done();
+          }
+        });
+      });
+    };
+
     /** Starts a server process; settles once it is listening or has exited, so a restart is whole. */
     const startServer = (): Promise<void> => {
       const proc = startServerProcess();
@@ -272,6 +386,13 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
       proc.on('message', (message: SupervisorMessage) => {
         if (message?.type === SUPERVISOR_ENV_SWITCH_MESSAGE && server === proc && typeof message.name === 'string') {
           void switchEnvironment(message.name, proc);
+
+          return;
+        }
+
+        // A new server process, before it sets up: the users of the one before it.
+        if (message?.type === SUPERVISOR_USERS_REQUEST_MESSAGE && server === proc) {
+          proc.send({ type: SUPERVISOR_USERS_MESSAGE, users } satisfies SupervisorMessage, () => {});
 
           return;
         }
@@ -375,6 +496,7 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
         return;
       }
 
+      await takeUsers();
       await stopServer('a config change');
 
       if (!shuttingDown) {
@@ -436,6 +558,7 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
       }
 
       logger.info(colors.blue(`🧭 Switching to the MI environment ${name}`));
+      await takeUsers();
       await stopServer(`a switch to the MI environment ${name}`);
 
       if (shuttingDown) {
