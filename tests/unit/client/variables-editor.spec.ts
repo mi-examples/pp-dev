@@ -1492,6 +1492,43 @@ describe('Variables Editor page', () => {
       dom.close();
     });
 
+    // A null among the options (hand-edited JSON) threw while the tab rendered: it stayed on the
+    // loading skeleton, with nothing in the console to say why.
+    it('shows the tab when an option list holds a null', async () => {
+      const tags = [
+        { name: 'Country', tag_type: 'select', tag_source: 'static', additional_options: [null, 'Canada', 7] },
+        {
+          name: 'Rows',
+          tag_type: 'list',
+          tag_source: 'static',
+          additional_options: [null, { name: 'kind', type: 'select', options: [null, 'a'] }],
+        },
+      ];
+      const { dom } = await openValues(tags, [
+        { name: 'Country', value: '' },
+        { name: 'Rows', value: JSON.stringify([{ kind: 'a' }]) },
+      ]);
+
+      expect(document.querySelector('.ve-skeleton')).toBeNull();
+      expect(Array.from(find('#combo-list-0').children).map((o) => o.textContent)).toEqual(['Canada', '7']);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({ exists: true, raw: JSON.stringify({ tags }), schema: { tags } }),
+        }),
+      );
+      click('#tab-schema');
+      // The tab loads after a short debounce.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      expect(document.querySelector('.ve-skeleton')).toBeNull();
+      expect(find<HTMLInputElement>('[data-action="list-column-options"]').value).toBe('a');
+
+      dom.close();
+    });
+
     it('adds and removes the chips of a multiselect', async () => {
       const { dom } = await openValues(
         [{ name: 'Countries', tag_type: 'multiselect', tag_source: 'static', additional_options: options }],

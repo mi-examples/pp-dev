@@ -1,7 +1,7 @@
 // The Schema tab's HTML (the `__template_variables.json` tags as a table) and the rules it shows
 // fields by. Controls say what they do in `data-action` (with `data-index`, `data-field`, …);
 // editor.ts handles their events in one place.
-import { actionAttrs, escapeHtml, normalizeOptionEntry, renderSkeleton } from './html.js';
+import { actionAttrs, escapeHtml, normalizeOptionList, renderSkeleton } from './html.js';
 import type {
   EditorFlagField,
   FieldVisibility,
@@ -283,9 +283,9 @@ export function listColumnsFor(tag: SchemaTag | undefined): ListColumn[] {
     return [];
   }
 
-  return (opts as (string | ListColumn)[]).map((c) =>
-    typeof c === 'string' ? { name: c, type: 'textarea' } : Object.assign({}, c),
-  );
+  return (opts as (string | ListColumn | null)[])
+    .filter((c) => c != null)
+    .map((c) => (typeof c === 'string' ? { name: c, type: 'textarea' } : Object.assign({}, c)));
 }
 
 // Persist select/multi-select columns without a redundant source when options are present —
@@ -339,7 +339,11 @@ function listColumnItemHtml(col: ListColumn, i: number, colIndex: number): strin
   // — show the readable text, not "[object Object]", for a column with object-shaped options.
   // Editing this comma-separated field still only ever writes back plain strings (id === text) —
   // this UI has never round-tripped distinct id/text pairs, only raw JSON editing does.
-  const optionsText = Array.isArray(col.options) ? col.options.map((o) => normalizeOptionEntry(o).text).join(', ') : '';
+  const optionsText = Array.isArray(col.options)
+    ? normalizeOptionList(col.options)
+        .map((o) => o.text)
+        .join(', ')
+    : '';
   const at = { index: i, col: colIndex };
 
   const typeOptions = listColumnSelectOptions(
