@@ -494,6 +494,22 @@ $pp-dev-dark-colors: (
       font-weight: 600;
       color: var(--pp-dev-info-color-warning);
       cursor: pointer;
+      // The open list is drawn by the browser in the page's color scheme, not the panel's: a dark
+      // panel on a light page opened a light list, and the other way round. It follows the panel's
+      // theme here, and the options take the panel's colors.
+      color-scheme: light;
+
+      html[data-pp-dev-theme='dark'] & {
+        color-scheme: dark;
+      }
+
+      @media screen and (prefers-color-scheme: dark) {
+        color-scheme: dark;
+
+        html[data-pp-dev-theme='light'] & {
+          color-scheme: light;
+        }
+      }
 
       &:focus {
         outline: none;
@@ -506,7 +522,8 @@ $pp-dev-dark-colors: (
       }
 
       option {
-        color: initial;
+        color: var(--pp-dev-info-color-dark);
+        background-color: var(--pp-dev-info-color-white);
       }
     }
 
