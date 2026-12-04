@@ -1548,7 +1548,7 @@ describe('Variables Editor page', () => {
     });
 
     // A null among the options (hand-edited JSON) threw while the tab rendered: it stayed on the
-    // loading skeleton, with nothing in the console to say why.
+    // loading skeleton, with nothing on the page to say why.
     it('shows the tab when an option list holds a null', async () => {
       const tags = [
         { name: 'Country', tag_type: 'select', tag_source: 'static', additional_options: [null, 'Canada', 7] },
