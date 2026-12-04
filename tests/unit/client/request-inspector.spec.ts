@@ -332,4 +332,19 @@ describe('Request Inspector page', () => {
 
     stop = () => {};
   });
+
+  it('stops filtering once stopped', () => {
+    stop();
+    fetchMock.mockClear();
+
+    const search = $('#search-input') as HTMLInputElement;
+
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    search.dispatchEvent(new Event('change', { bubbles: true }));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    stop = () => {};
+  });
 });

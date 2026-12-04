@@ -381,7 +381,7 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   return () => {
     clearInterval(poll);
     document.removeEventListener('click', onClick);
-    filterBar.removeEventListener('input', applyFilter);
-    filterBar.removeEventListener('change', applyFilter);
+    filterBar.removeEventListener('input', onFilter);
+    filterBar.removeEventListener('change', onFilter);
   };
 }
