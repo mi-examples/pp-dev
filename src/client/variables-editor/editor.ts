@@ -5,6 +5,7 @@
 import { applyTheme, getStoredTheme, setTheme, type ThemeChoice } from '../theme.js';
 import { errorMessage, escapeHtml } from './html.js';
 import { PROTECTED_ENVIRONMENT_CODE } from '../../shared/mi-environments.js';
+import { CHANGED_SINCE_LOAD_CODE } from '../../shared/save-conflict.js';
 import {
   importErrorHtml,
   importPickerBodyHtml,
@@ -178,6 +179,9 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   let banner: { type: BannerType; html: string } | null = null;
   // Last-known saved JSON for each tab — used to build the post-save GitHub-style diff.
   const jsonBaseline = { schema: '', values: '' };
+  // The versions the baselines are of, sent with a save: the server asks before saving over a change
+  // made since (the file by hand or in another tab, the values in MI). Kept with the baselines.
+  const baseVersions: { schema?: string; values?: string } = {};
 
   // Background-refresh bookkeeping, one pair of (loading flag, sequence counter) per tab: a
   // stale response (superseded by a newer load for the SAME tab before it resolved) is dropped
@@ -306,6 +310,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // In raw mode the file's text, not the textarea's (which may hold edits): the diff shown
     // before a save compares with it.
     jsonBaseline.schema = freshRawMode ? data.raw || '' : schemaJsonOf(data, freshRows);
+    baseVersions.schema = data.version;
 
     return !edited;
   }
@@ -378,6 +383,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }
 
     jsonBaseline.values = snapshotValuesJson(freshRows);
+    baseVersions.values = data.version;
 
     return !edited;
   }
@@ -1164,6 +1170,13 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     showBanner('error', 'Save failed: ' + escapeHtml((e instanceof Error && e.message) || String(e)), true);
   }
 
+  /** A save's body with the version it was made on, when the load named one. */
+  function withBaseVersion<T extends object>(body: T, tab: Tab): T & { baseVersion?: string } {
+    const baseVersion = baseVersions[tab];
+
+    return baseVersion === undefined ? body : { ...body, baseVersion };
+  }
+
   // PUTs a save and resolves to the server's JSON answer, or shows why the save failed and resolves
   // to null. A response that isn't JSON (Express' HTML error page, a proxy in between) counts as a
   // failure too, also with a 2xx status.
@@ -1207,6 +1220,35 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       }
 
       return putSave<T>(url, { ...(body as object), confirmEnvironment: confirmation });
+    }
+
+    // Changed since the load (the file by hand or in another tab, the values in MI): saved, the change
+    // would be lost without a word. Saved over it only once confirmed, made on the version now.
+    if (r.status === 409 && data?.code === CHANGED_SINCE_LOAD_CODE && data.version !== undefined) {
+      const { version } = data;
+      const confirmed = await new Promise<boolean>((resolve) =>
+        showConfirmModal(
+          data.error || 'This changed since the editor loaded it. Save over the change?',
+          () => resolve(true),
+          {
+            okText: 'Save over it',
+            onCancel: () => resolve(false),
+            deliberate: true,
+          },
+        ),
+      );
+
+      if (!confirmed) {
+        showBanner(
+          'warning',
+          'Not saved: it changed since the editor loaded it. Use ↻ Refresh to see the change (your edits are dropped), or save again to save over it.',
+          true,
+        );
+
+        return null;
+      }
+
+      return putSave<T>(url, { ...(body as object), baseVersion: version });
     }
 
     let message =
@@ -1272,7 +1314,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
 
   async function commitSchemaSave(raw: string) {
     const saveEditSeq = editSeq;
-    const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', { raw });
+    const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', withBaseVersion({ raw }, 'schema'));
 
     if (!data) {
       return;
@@ -1287,6 +1329,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // What the file holds now, also with newer edits: the next diff compares with it (it showed
     // the lines just saved as changes again).
     jsonBaseline.schema = raw;
+    baseVersions.schema = data.version;
     rememberSavedSchema(raw);
 
     if (hasNewerEdits) {
@@ -2092,10 +2135,10 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   async function commitValuesSave(tags: ValueRow[], afterText: string, environment: string | undefined) {
     const saveEditSeq = editSeq;
     // With the environment the values were loaded in: the server refuses them in another one.
-    const data = await putSave<ValuesSaveResponse>('/@api/variables/values', {
-      tags,
-      ...(environment !== undefined ? { environment } : {}),
-    });
+    const data = await putSave<ValuesSaveResponse>(
+      '/@api/variables/values',
+      withBaseVersion({ tags, ...(environment !== undefined ? { environment } : {}) }, 'values'),
+    );
 
     if (!data) {
       return;
@@ -2131,6 +2174,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // What MI holds now, also with newer edits: the next diff compares with it, and the JSON
     // issues bar no longer takes the saved values for ones changed since the load.
     jsonBaseline.values = afterText;
+    baseVersions.values = data.version;
 
     if (valuesState) {
       valuesState.combined = tags.map((t) => ({ name: t.name, value: t.value }));

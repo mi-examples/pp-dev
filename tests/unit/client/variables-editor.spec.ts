@@ -846,6 +846,154 @@ describe('Variables Editor page', () => {
       });
     });
 
+    // A save was a full replacement of what the editor loaded: a change made since (the file by hand
+    // or in another tab, the values in MI) was lost without a word. The server asks now.
+    describe('changed since the editor loaded it', () => {
+      const versioned = (response: FetchResponse, version: string): FetchResponse => ({
+        ...response,
+        json: async () => ({ ...((await response.json()) as object), version }),
+      });
+      const conflict = (version: string): FetchResponse => ({
+        ok: false,
+        status: 409,
+        statusText: 'Conflict',
+        json: async () => ({
+          code: 'CHANGED_SINCE_LOAD',
+          error: 'The values changed in MI since the editor loaded them. Save over the change?',
+          version,
+        }),
+      });
+      const protectedAsked: FetchResponse = {
+        ok: false,
+        status: 409,
+        statusText: 'Conflict',
+        json: async () => ({
+          code: 'PROTECTED_ENVIRONMENT',
+          error: 'This environment is protected: save to it?',
+          environment: 'staging',
+          confirmation: 'staging https://mi.example.com 42',
+        }),
+      };
+      const saved = (version: string): FetchResponse => ({
+        ok: true,
+        json: async () => ({ ok: true, warnings: [], version }),
+      });
+      const puts = (fetch: ReturnType<typeof vi.fn>) =>
+        fetch.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([, init]) => JSON.parse(init.body));
+      const tags = [{ name: 'title', value: 'edited' }];
+
+      it('sends the version it loaded, and saves over a change once confirmed', async () => {
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockResolvedValueOnce(conflict('v2'))
+          .mockResolvedValueOnce(saved('v3'))
+          .mockResolvedValue(versioned(valuesResponse, 'v3'));
+        const { dom, confirmSave } = await openEditor('values', fetch);
+
+        enter('#content .ve-values-detail input', 'edited');
+        await confirmSave();
+
+        expect(find('.ve-modal-title').textContent).toBe(
+          'The values changed in MI since the editor loaded them. Save over the change?',
+        );
+        expect(find('.ve-modal-ok').textContent).toBe('Save over it');
+
+        click('.ve-modal-ok');
+        await flush();
+        await flush();
+
+        expect(puts(fetch)).toEqual([
+          { tags, baseVersion: 'v1' },
+          { tags, baseVersion: 'v2' },
+        ]);
+        expect(banner()).toContain('Values saved.');
+
+        dom.close();
+      });
+
+      it('keeps the edits unsaved when saving over the change is declined', async () => {
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockResolvedValueOnce(conflict('v2'));
+        const { dom, confirmSave, asksToDiscard } = await openEditor('values', fetch);
+
+        enter('#content .ve-values-detail input', 'edited');
+        await confirmSave();
+        click('.ve-modal-cancel');
+        await flush();
+
+        expect(puts(fetch)).toHaveLength(1);
+        expect(banner()).toContain('Not saved: it changed since the editor loaded it.');
+        expect(asksToDiscard()).toBe(true);
+
+        dom.close();
+      });
+
+      it('asks for a protected environment and for a change, keeping both answers', async () => {
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockResolvedValueOnce(protectedAsked)
+          .mockResolvedValueOnce(conflict('v2'))
+          .mockResolvedValueOnce(saved('v3'))
+          .mockResolvedValue(versioned(valuesResponse, 'v3'));
+        const { dom, confirmSave } = await openEditor('values', fetch);
+
+        enter('#content .ve-values-detail input', 'edited');
+        await confirmSave();
+        click('.ve-modal-ok');
+        await flush();
+        await flush();
+        click('.ve-modal-ok');
+        await flush();
+        await flush();
+
+        const confirmEnvironment = 'staging https://mi.example.com 42';
+
+        expect(puts(fetch)).toEqual([
+          { tags, baseVersion: 'v1' },
+          { tags, baseVersion: 'v1', confirmEnvironment },
+          { tags, baseVersion: 'v2', confirmEnvironment },
+        ]);
+
+        dom.close();
+      });
+
+      // The version is kept with the baseline: a save that ends with newer edits has no reload, and
+      // the next save, made on what it wrote, must not be taken for one over a change.
+      it('makes the next schema save on the version the last one wrote, also after a discard', async () => {
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(schemaResponse, 'v1'))
+          .mockResolvedValueOnce(saved('v2'))
+          .mockResolvedValue(saved('v3'));
+        const { dom } = await openEditor('schema', fetch);
+        const nameInput = 'tr.schema-row[data-row-index="0"] .col-name input';
+
+        enter(nameInput, 'submitted');
+        click('#save-btn');
+        click('.ve-modal-ok');
+        enter(nameInput, 'newer');
+        await flush();
+
+        expect(banner()).toContain('Newer edits remain unsaved.');
+
+        click('#tab-values');
+        click('.ve-modal-ok');
+        click('#tab-schema');
+        enter(nameInput, 'third');
+        click('#save-btn');
+        click('.ve-modal-ok');
+        await flush();
+
+        expect(puts(fetch).map((body) => body.baseVersion)).toEqual(['v1', 'v2']);
+
+        dom.close();
+      });
+    });
+
     it('shows a network failure of a save instead of leaving it pending', async () => {
       const fetch = vi
         .fn()
