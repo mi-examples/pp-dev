@@ -83,6 +83,49 @@ function drag(el: Element, type: string, relatedTarget: Element | null = null) {
 const banner = () => document.querySelector('#content > .banner')?.textContent ?? '';
 
 describe('Variables Editor page', () => {
+  // The Schema and Values tabs were two plain buttons to screen readers, with nothing saying which
+  // one was open.
+  it('marks the Schema and Values tabs as tabs, the open one selected, moved between with the arrows', async () => {
+    const dom = openEditorPage(`http://localhost${VARIABLES_EDITOR_PATH}?tab=values`);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ schema: null, live: [], combined: [] }) })),
+    );
+
+    // A failed expectation must still stop the page: its listeners would act in the next tests.
+    try {
+      dom.start();
+      await flush();
+
+      const $schema = find('#tab-schema');
+      const $values = find('#tab-values');
+
+      expect(find('.tabs').getAttribute('role')).toBe('tablist');
+      expect([$schema.getAttribute('role'), $schema.getAttribute('aria-selected'), $schema.tabIndex]).toEqual([
+        'tab',
+        'false',
+        -1,
+      ]);
+      expect([$values.getAttribute('aria-selected'), $values.tabIndex]).toEqual(['true', 0]);
+      expect(find('#content').getAttribute('role')).toBe('tabpanel');
+      expect(find('#content').getAttribute('aria-labelledby')).toBe('tab-values');
+
+      $values.focus();
+      $values.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe($schema);
+
+      click($schema);
+      await flush();
+
+      expect($schema.getAttribute('aria-selected')).toBe('true');
+      expect($values.getAttribute('aria-selected')).toBe('false');
+      expect(find('#content').getAttribute('aria-labelledby')).toBe('tab-schema');
+    } finally {
+      dom.close();
+    }
+  });
+
   it('keeps the newest values response when overlapping loads resolve out of order', async () => {
     const dom = openEditorPage(`http://localhost${VARIABLES_EDITOR_PATH}?tab=values`);
     const pending: Array<(response: { ok: boolean; json: () => Promise<unknown> }) => void> = [];

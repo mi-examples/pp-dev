@@ -62,6 +62,9 @@ import {
 } from './values-tab.js';
 
 type Tab = 'schema' | 'values';
+
+const TABS: Tab[] = ['schema', 'values'];
+
 type BannerType = 'error' | 'success' | 'warning';
 /** A control whose `value` the editor reads. */
 type FieldElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -505,6 +508,22 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }, AUTO_LOAD_DEBOUNCE_MS);
   }
 
+  // The Schema and Values tabs to screen readers and the keyboard: the active one is selected and in
+  // the tab order, the arrow keys move between them (Enter or Space switches, as it may ask first).
+  function showActiveTab(tab: Tab) {
+    for (const name of TABS) {
+      const $tab = byId(`tab-${name}`)!;
+      const active = name === tab;
+
+      $tab.classList.toggle('active', active);
+      $tab.setAttribute('aria-selected', String(active));
+      $tab.tabIndex = active ? 0 : -1;
+    }
+
+    byId('content')!.setAttribute('role', 'tabpanel');
+    byId('content')!.setAttribute('aria-labelledby', `tab-${tab}`);
+  }
+
   function doSwitchTab(tab: Tab) {
     activeTab = tab;
     setDirty(false);
@@ -518,8 +537,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
 
     setUrlState(tab, valuesRawMode);
 
-    byId('tab-schema')!.classList.toggle('active', tab === 'schema');
-    byId('tab-values')!.classList.toggle('active', tab === 'values');
+    showActiveTab(tab);
 
     // Paint immediately with whatever's already cached for this tab (or a skeleton, if it's
     // never been loaded) instead of leaving the previous tab's content on screen until the
@@ -2518,8 +2536,20 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }
   };
 
+  const onTabKey = (event: KeyboardEvent) => {
+    const $tab = event.target instanceof HTMLElement && event.target.matches('[role="tab"]') ? event.target : null;
+
+    if ($tab && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const at = TABS.indexOf($tab.dataset.tab as Tab);
+
+      event.preventDefault();
+      byId(`tab-${TABS[(at + 1) % TABS.length]}`)?.focus();
+    }
+  };
+
   const listeners: { [K in keyof DocumentEventMap]?: (event: DocumentEventMap[K]) => void } = {
     click: onClick,
+    keydown: onTabKey,
     input: onFieldEvent(inputActions),
     change: onFieldEvent(changeActions),
     mousedown: onMouseDown,
@@ -2536,8 +2566,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     document.addEventListener(type, listener as EventListener);
   }
 
-  byId('tab-schema')!.classList.toggle('active', activeTab === 'schema');
-  byId('tab-values')!.classList.toggle('active', activeTab === 'values');
+  showActiveTab(activeTab);
   setUrlState(activeTab, valuesRawMode);
 
   // Skeleton first (nothing's cached yet on a fresh page load), then swap in the real content.
