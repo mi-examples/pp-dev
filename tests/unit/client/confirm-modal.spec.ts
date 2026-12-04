@@ -17,6 +17,8 @@ describe('the confirm modal', () => {
 
     return event;
   };
+  // MutationObserver callbacks run as a microtask.
+  const flushMutations = () => Promise.resolve();
   const button = (kind: 'cancel' | 'confirm') =>
     document.querySelector<HTMLButtonElement>(`.pp-dev-info__confirm-btn--${kind}`)!;
 
@@ -66,6 +68,38 @@ describe('the confirm modal', () => {
     await expect(result).resolves.toBe(expected);
     expect(document.querySelector('.pp-dev-info__confirm-overlay')).toBeNull();
     expect(document.activeElement).toBe($opener);
+  });
+
+  // × of a user and Sync are disabled while the confirm they asked for is open: focus() did nothing.
+  it('gives the focus back to an opener disabled meanwhile, once it is enabled', async () => {
+    $opener.disabled = true;
+
+    const result = confirmModal(options);
+
+    key('Escape');
+    await expect(result).resolves.toBe(false);
+    expect(document.activeElement).toBe(document.body);
+
+    $opener.disabled = false;
+    await flushMutations();
+
+    expect(document.activeElement).toBe($opener);
+  });
+
+  it('leaves the focus where it went before a disabled opener is enabled', async () => {
+    const $other = document.body.appendChild(document.createElement('button'));
+
+    $opener.disabled = true;
+
+    const result = confirmModal(options);
+
+    button('cancel').click();
+    await result;
+    $other.focus();
+    $opener.disabled = false;
+    await flushMutations();
+
+    expect(document.activeElement).toBe($other);
   });
 
   it('leaves the focus alone when what opened it is gone', async () => {

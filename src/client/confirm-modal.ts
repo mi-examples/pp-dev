@@ -31,10 +31,38 @@ function teardown(overlay: HTMLDivElement, result: boolean) {
   // Back to where the keyboard was, unless the focus has gone somewhere else meanwhile or the
   // opener is gone (a removed user's row).
   if (hadFocus && entry.opener instanceof HTMLElement && entry.opener.isConnected) {
-    entry.opener.focus();
+    giveFocusBack(entry.opener);
   }
 
   entry.resolve(result);
+}
+
+/**
+ * Focuses the opener; one that is disabled while its action runs (× of a user, Sync) cannot take
+ * the focus yet, and gets it once it is enabled again, if nothing else has taken it meanwhile.
+ */
+function giveFocusBack($opener: HTMLElement) {
+  $opener.focus();
+
+  if (document.activeElement === $opener) {
+    return;
+  }
+
+  const observer = new MutationObserver(() => {
+    if ($opener.hasAttribute('disabled')) {
+      return;
+    }
+
+    observer.disconnect();
+
+    const $active = document.activeElement;
+
+    if ($opener.isConnected && (!$active || $active === document.body)) {
+      $opener.focus();
+    }
+  });
+
+  observer.observe($opener, { attributes: true, attributeFilter: ['disabled'] });
 }
 
 export function closeAllConfirmModals(): void {
