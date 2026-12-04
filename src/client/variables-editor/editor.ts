@@ -158,6 +158,8 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   let schemaState: SchemaState | null = null;
   let valuesState: ValuesState | null = null;
   let schemaRows: SchemaTag[] = []; // working copy of tags, edited in place
+  /** The schema as last loaded, untouched by edits (`schemaState` takes raw-mode edits): what "Discard" puts back. */
+  let loadedSchema: { state: SchemaState; rows: SchemaTag[]; rawMode: boolean } | null = null;
   const invalidAdditionalOptionsRows = new WeakSet<SchemaTag>();
   let valueRows: ValueRow[] = []; // working copy of {name, value}
   /** The MI environment `valueRows` were loaded in (PP-4840): sent with a save. */
@@ -271,6 +273,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       if (!edited) {
         schemaState = null;
         schemaRows = [];
+        loadedSchema = null;
       }
 
       showBanner(
@@ -288,6 +291,11 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     const edited = editSeq !== editSeqAtStart;
 
     schemaState = data;
+    loadedSchema = {
+      state: structuredClone(data),
+      rows: freshRows.map((t) => Object.assign({}, t)),
+      rawMode: freshRawMode,
+    };
 
     if (!edited) {
       schemaRows = freshRows;
@@ -513,9 +521,34 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     scheduleAutoLoad(tab);
   }
 
+  /**
+   * Puts a tab back as it was last loaded (or saved). "Discard" on a tab switch only cleared the
+   * dirty flag: the edited rows showed again on the way back, and went out with the next Save
+   * when the reload didn't replace them (an edit meanwhile, a failed load).
+   */
+  function discardEdits(tab: Tab) {
+    if (tab === 'schema') {
+      if (loadedSchema) {
+        schemaState = structuredClone(loadedSchema.state);
+        schemaRows = loadedSchema.rows.map((t) => Object.assign({}, t));
+        rawMode = loadedSchema.rawMode;
+      }
+
+      return;
+    }
+
+    if (valuesState) {
+      valueRows = (valuesState.combined || []).map((e) => Object.assign({}, e));
+      valuesEnvironment = valuesState.environment;
+    }
+  }
+
   function switchTab(tab: Tab) {
     if (dirty) {
-      showConfirmModal('Discard unsaved changes and switch tabs?', () => doSwitchTab(tab));
+      showConfirmModal('Discard unsaved changes and switch tabs?', () => {
+        discardEdits(activeTab);
+        doSwitchTab(tab);
+      });
 
       return;
     }

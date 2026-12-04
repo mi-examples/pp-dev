@@ -958,6 +958,26 @@ describe('Variables Editor page', () => {
       dom.close();
     });
 
+    // "Discard" on a tab switch kept the edited rows: they showed again on the way back, and went
+    // out with the next Save when the reload didn't replace them (here, it fails).
+    it('throws the edits away when they are discarded on a tab switch', async () => {
+      const dom = await openSchemaTab([tag('a'), tag('b')]);
+
+      enter('tr.schema-row[data-row-index="0"] .col-name input', 'renamed');
+      click('#tab-values');
+      click('.ve-modal-ok');
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
+      click('#tab-schema');
+
+      expect(names()).toEqual(['a', 'b']);
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      expect(names()).toEqual(['a', 'b']);
+
+      dom.close();
+    });
+
     it("drops a dragged row on a list column card of another row's open details", async () => {
       const dom = await openSchemaTab([
         tag('a'),
