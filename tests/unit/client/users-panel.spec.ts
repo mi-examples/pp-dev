@@ -558,6 +558,20 @@ describe('initUsersPanel', () => {
     expect(fetchMock).toHaveBeenCalledWith('/@api/users/viewer', expect.objectContaining({ method: 'DELETE' }));
   });
 
+  it('removes a user once on a double click, without a false error', async () => {
+    const $panel = await openPopover();
+    const $remove = $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!;
+
+    $remove.click();
+    $remove.click();
+    await flush();
+
+    const deletes = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+
+    expect(deletes).toHaveLength(1);
+    expect($panel.querySelector<HTMLElement>('.pp-dev-info__users-error')?.hidden ?? true).toBe(true);
+  });
+
   it('explains when users are not available', async () => {
     fetchMock.mockImplementation(async () => json(200, { ...usersResponse, available: false }));
 

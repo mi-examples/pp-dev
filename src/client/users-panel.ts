@@ -431,8 +431,20 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
         const name = $remove.dataset.remove;
 
-        if (name && (await request('DELETE', `${USERS_API}/${encodeURIComponent(name)}`))) {
-          await refresh();
+        // One request at a time: a double click sent a second DELETE, whose 404 showed "There is
+        // no user named …" for a user just removed.
+        if (!name || $remove.disabled) {
+          return;
+        }
+
+        $remove.disabled = true;
+
+        try {
+          if (await request('DELETE', `${USERS_API}/${encodeURIComponent(name)}`)) {
+            await refresh();
+          }
+        } finally {
+          $remove.disabled = false;
         }
       });
     });
