@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { initMinimizeButton } from '../../../src/client/minimize-button.js';
 import { createPanelStateController } from '../../../src/client/panel-state.js';
+
+// The panel's real markup, its EJS tags (conditions, values) dropped: every control there is.
+const PANEL_HTML = fs
+  .readFileSync(path.resolve(__dirname, '../../../src/client/index.html'), 'utf-8')
+  .replace(/{%[sS]*?%}/g, '');
 
 /**
  * The minimize button was a `div` the keyboard could not reach (no role, no tabindex, no keys), and
@@ -9,20 +16,24 @@ import { createPanelStateController } from '../../../src/client/panel-state.js';
  */
 describe('the minimize button', () => {
   function makePanel(autoHide = false) {
-    document.body.innerHTML = `
-      <div class="pp-dev-info-namespace pp-dev-info" data-position="bottom-right" data-auto-hide="${autoHide}" data-hidden="false">
-        <div class="pp-dev-info__wrap-btn"><svg></svg></div>
-        <div class="pp-dev-info__drag-handle"></div>
-        <div class="pp-dev-info__content"><button type="button">Sync</button></div>
-      </div>`;
+    document.body.innerHTML = PANEL_HTML;
 
     const $panel = document.querySelector<HTMLElement>('.pp-dev-info')!;
+
+    Object.assign($panel.dataset, { position: 'bottom-right', autoHide: String(autoHide), hidden: 'false' });
+
     const controller = createPanelStateController($panel);
 
     initMinimizeButton($panel, controller);
 
     return { $panel, controller, $button: $panel.querySelector<HTMLElement>('.pp-dev-info__wrap-btn')! };
   }
+
+  // What Tab reaches: jsdom has no `inert`, so what is under the attribute is left out here.
+  const reachable = ($panel: HTMLElement) =>
+    Array.from($panel.querySelectorAll<HTMLElement>('a[href], button, input, select, [tabindex="0"]')).filter(
+      ($el) => !$el.closest('[inert]'),
+    );
 
   const key = ($el: HTMLElement, name: string) => {
     const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
@@ -47,20 +58,22 @@ describe('the minimize button', () => {
 
   it.each(['Enter', ' '])('minimizes and restores the panel with %j', (name) => {
     const { $panel, $button } = makePanel();
-    const $content = $panel.querySelector<HTMLElement>('.pp-dev-info__content')!;
+    const $sync = $panel.querySelector('#sync-template');
+
+    expect(reachable($panel)).toContain($sync);
 
     expect(key($button, name).defaultPrevented).toBe(true);
     expect($panel.classList.contains('closed')).toBe(true);
     expect($button.getAttribute('aria-expanded')).toBe('false');
     expect($button.getAttribute('aria-label')).toBe('Restore panel');
-    // Out of the tab order while minimized.
-    expect($content.inert).toBe(true);
-    expect($panel.querySelector<HTMLElement>('.pp-dev-info__drag-handle')!.inert).toBe(true);
+    // Out of the tab order while minimized: the Sync, Users and Settings buttons too, which sit
+    // outside the panel's content.
+    expect(reachable($panel)).toEqual([$button]);
 
     key($button, name);
 
     expect($panel.classList.contains('closed')).toBe(false);
-    expect($content.inert).toBe(false);
+    expect(reachable($panel)).toContain($sync);
   });
 
   it('opens minimized as it was left, its controls out of the tab order', () => {
@@ -70,7 +83,7 @@ describe('the minimize button', () => {
 
     expect($panel.classList.contains('closed')).toBe(true);
     expect($button.getAttribute('aria-expanded')).toBe('false');
-    expect($panel.querySelector<HTMLElement>('.pp-dev-info__content')!.inert).toBe(true);
+    expect(reachable($panel)).toEqual([$button]);
   });
 
   it('pins the panel in auto-hide mode', () => {

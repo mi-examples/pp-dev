@@ -17,13 +17,6 @@ export function initMinimizeButton($panel: HTMLElement, controller: PanelStateCo
     return;
   }
 
-  // What the minimized panel slides away: out of the tab order and away from screen readers.
-  const $hidden = Array.from($panel.children).filter(
-    (el): el is HTMLElement =>
-      el instanceof HTMLElement &&
-      (el.classList.contains('pp-dev-info__drag-handle') || el.classList.contains('pp-dev-info__content')),
-  );
-
   // From the panel's class: auto-hide turned on (panel-state.ts) takes the minimized state away too.
   const sync = () => {
     const closed = $panel.classList.contains(CLOSED_CLASS);
@@ -33,8 +26,12 @@ export function initMinimizeButton($panel: HTMLElement, controller: PanelStateCo
     $button.setAttribute('aria-label', label);
     $button.setAttribute('aria-expanded', String(!closed));
 
-    for (const $el of $hidden) {
-      $el.inert = closed;
+    // What the minimized panel slides away (all but this button): out of the tab order and away
+    // from screen readers. Read each time: the popovers are the panel's children too.
+    for (const $el of Array.from($panel.children)) {
+      if ($el !== $button) {
+        $el.toggleAttribute('inert', closed);
+      }
     }
   };
 
