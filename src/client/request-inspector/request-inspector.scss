@@ -230,7 +230,7 @@ body {
   font-size: 12px;
   outline: none;
   cursor: pointer;
-  max-width: 90px;
+  max-width: 110px;
 }
 .filter-select:focus {
   border-color: var(--accent);
@@ -267,6 +267,11 @@ body {
 }
 .req-item:hover {
   background: var(--bg3);
+}
+/* Inside the row: the list's edges would cut an outline drawn around it. */
+.req-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .req-item.selected {
   background: var(--bg4);
