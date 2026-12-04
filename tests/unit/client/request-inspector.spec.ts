@@ -214,6 +214,42 @@ describe('Request Inspector page', () => {
     ]);
   });
 
+  // The method, status and source filters all read "All", with nothing naming them.
+  it('names its filters', () => {
+    const named = ['#method-select', '#status-select', '#source-select', '#user-select'].map((id) => {
+      const select = $(id) as HTMLSelectElement;
+
+      return [select.getAttribute('aria-label'), select.options[0]!.textContent];
+    });
+
+    expect(named).toEqual([
+      ['Method', 'All methods'],
+      ['Status', 'All statuses'],
+      ['Source', 'All sources'],
+      ['User', 'All users'],
+    ]);
+  });
+
+  // The rows were plain divs the keyboard could not reach or pick.
+  it.each(['Enter', ' '])('shows a request picked with %j from its row, keeping the focus on it', async (key) => {
+    const row = () => $('.req-item[data-id="1"]') as HTMLElement;
+
+    expect([row().getAttribute('role'), row().tabIndex]).toEqual(['button', 0]);
+
+    row().focus();
+
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+
+    row().dispatchEvent(event);
+    await flush();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith('/@api/requests/1');
+    expect(row().getAttribute('aria-current')).toBe('true');
+    // The list was drawn again to mark the row, and the focus stayed on it.
+    expect(document.activeElement).toBe(row());
+  });
+
   it('shows a request when its row is clicked', async () => {
     click($('.req-item[data-id="1"] .req-url'));
     await flush();

@@ -92,7 +92,19 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   const renderList = () => {
     const atBottom = listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 16;
 
+    // The row with the keyboard focus keeps it through a redraw (the list is polled).
+    const focusedId =
+      document.activeElement instanceof HTMLElement && listEl.contains(document.activeElement)
+        ? document.activeElement.dataset.id
+        : undefined;
+
     listEl.innerHTML = renderListHtml(filteredRequests, selectedId);
+
+    if (focusedId !== undefined) {
+      Array.from(listEl.querySelectorAll<HTMLElement>('.req-item'))
+        .find((el) => el.dataset.id === focusedId)
+        ?.focus({ preventScroll: true });
+    }
 
     if (atBottom && filteredRequests.length) {
       listEl.scrollTop = listEl.scrollHeight;
@@ -365,6 +377,18 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
 
   document.addEventListener('click', onClick);
 
+  // A row is picked with Enter or Space too.
+  const onListKey = (event: KeyboardEvent) => {
+    const item = event.target instanceof HTMLElement && event.target.matches('.req-item') ? event.target : null;
+
+    if (item?.dataset.id && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      void selectRequest(item.dataset.id);
+    }
+  };
+
+  listEl.addEventListener('keydown', onListKey);
+
   const onFilter = () => {
     applyFilter();
     void fetchList();
@@ -381,6 +405,7 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   return () => {
     clearInterval(poll);
     document.removeEventListener('click', onClick);
+    listEl.removeEventListener('keydown', onListKey);
     filterBar.removeEventListener('input', onFilter);
     filterBar.removeEventListener('change', onFilter);
   };
