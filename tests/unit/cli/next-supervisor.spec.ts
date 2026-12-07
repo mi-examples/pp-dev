@@ -574,6 +574,53 @@ describe('superviseNextServer — handing the users over', () => {
     expect(handedTo(servers[2])).toEqual([{ alice: 'token' }]);
   });
 
+  // The server process exiting while it was asked for its users ended the supervisor, as an exit while it
+  // ran does, and the restart started a server that pp-dev's exit then ended.
+  it('goes on with the restart when the server exits while it is asked for its users', async () => {
+    const { servers, restart, processRef } = setup();
+
+    servers[0].users = { alice: 'token' };
+    servers[0].ready();
+
+    let restarted = restart();
+
+    await vi.waitFor(() => expect(shutdownsSent(servers[0])).toBe(1));
+    servers[0].exit(0);
+    await vi.waitFor(() => expect(servers).toHaveLength(2));
+    servers[1].ready();
+    await restarted;
+
+    // It does not answer, and exits on its own meanwhile.
+    servers[1].users = undefined;
+    restarted = restart();
+    await flush();
+    expect(askedForUsers(servers[1])).toBe(1);
+    expect(shutdownsSent(servers[1])).toBe(0);
+    servers[1].exit(1);
+    await vi.waitFor(() => expect(servers).toHaveLength(3));
+    servers[2].askForUsers();
+    servers[2].ready();
+    await restarted;
+
+    expect(processRef.exit).not.toHaveBeenCalled();
+    expect(handedTo(servers[2])).toEqual([{ alice: 'token' }]);
+
+    // The same on a switch of the MI environment.
+    servers[2].users = undefined;
+    servers[2].emit('message', { type: SUPERVISOR_ENV_SWITCH_MESSAGE, name: 'stg70' });
+    await flush();
+    expect(askedForUsers(servers[2])).toBe(1);
+    expect(shutdownsSent(servers[2])).toBe(0);
+    servers[2].exit(1);
+    await vi.waitFor(() => expect(servers).toHaveLength(4));
+    servers[3].askForUsers();
+    servers[3].ready();
+    await flush();
+
+    expect(processRef.exit).not.toHaveBeenCalled();
+    expect(handedTo(servers[3])).toEqual([{ alice: 'token' }]);
+  });
+
   it('only hands them to the running server process', () => {
     const { servers } = setup();
     const stray = servers[0];

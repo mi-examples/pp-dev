@@ -285,6 +285,11 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
    * Holds API tokens and MI sessions: never read or logged here.
    */
   let users: unknown = null;
+  /**
+   * The server process asked for its users before a restart stops it: the restart is already under way,
+   * so its exit meanwhile is left to it, as one during the stop is.
+   */
+  let handingOver: NextServerProcess | null = null;
 
   return new Promise<void>(() => {
     const exit = async (code: number) => {
@@ -349,11 +354,18 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
         return Promise.resolve();
       }
 
+      handingOver = proc;
+
       return new Promise<void>((resolve) => {
         const done = () => {
           clearTimeout(timer);
           proc.off('message', onMessage);
           proc.off('exit', done);
+
+          if (handingOver === proc) {
+            handingOver = null;
+          }
+
           resolve();
         };
         const onMessage = (message: SupervisorMessage) => {
@@ -435,8 +447,8 @@ export function superviseNextServer(options: NextSupervisorOptions): Promise<voi
           server = null;
         }
 
-        // A stop the supervisor asked for: its waiter goes on.
-        if (stopping || shuttingDown) {
+        // A stop the supervisor asked for, or a restart asking for the users first: its waiter goes on.
+        if (stopping || shuttingDown || handingOver === proc) {
           return;
         }
 
