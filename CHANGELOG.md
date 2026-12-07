@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.6.1](https://github.com/mi-examples/pp-dev/compare/v1.6.0...v1.6.1) (2026-12-07)
+
+### Bug fixes
+
+- After a dev server restart, the `next` command now answers Next.js HMR reconnections before the first page request, so the dev panel's Sync no longer shows "No connection" until the tab is reloaded.
+- Switching to an MI environment with a different MI URL no longer silently drops saved users and the localhost login. They are kept for their MI instance and come back when you switch back, and the switch confirmation explains what happens to them.
+- The Users popover now asks before removing a user, and a double click on × no longer sends two removals or shows a "There is no user named …" error.
+- `localhost` now reloads when its default user changes, whether it is picked, removed or changed in another tab. Quick successive picks apply only the latest one.
+- The request inspector's URL and method filters now search every captured request on the server, not just the latest 500, so older requests are found too.
+- The request inspector keeps the selected user and request when a URL filter lists none of its requests, and no longer redraws the list (losing focus) when a refresh brings nothing new.
+- The request inspector's filters now have accessible names and clearer "All …" labels, and request rows can be focused and picked with Enter or Space.
+- The settings and Users popovers now stay within short windows (for example with DevTools docked below) and scroll instead of being cut off.
+- Turning on auto-hide while the settings popover is open no longer slides the panel away with the popover in it.
+- Clicking the drag handle without dragging no longer moves the panel, and a drag now snaps to the corner nearest the panel's centre.
+- The dev panel is now more keyboard and screen reader friendly: the minimize button can be reached and used from the keyboard, and the controls of a minimized panel leave the tab order.
+- Popovers now take the focus when opened and return it to their button on Escape, and Escape in the Users edit form closes only the form.
+- The confirm dialog keeps the focus inside it and returns the focus where it was when it closes.
+- Icon buttons now have accessible labels, the Sync button reports when it is unavailable, and focused controls show a visible outline.
+- Icons inside panel buttons now follow the button's colour, for example when the button is disabled or hovered.
+- The variables editor now asks before a save overwrites a change made since the editor loaded, such as the file edited by hand, in another tab, or values changed in MI.
+- Edits made in the variables editor while it is loading are saved against the version they were made on.
+- "Discard" in the variables editor now restores the last loaded or saved schema correctly, including when there are newer edits.
+- Edits discarded on a tab switch are now actually thrown away.
+- The variables editor's Schema and Values tabs now show when an option or column list contains a `null`, and screen readers announce them as tabs.
+- A static select column in a list item now has an empty choice and shows the item's stored value instead of falsely displaying the first option.
+
+### Other changes
+
+- Updated `http-proxy-middleware` to 4.2.2 to address a security advisory.
+
 ## [1.6.0](https://github.com/mi-examples/pp-dev/compare/v1.5.1...v1.6.0) (2026-12-01)
 
 ### Features
