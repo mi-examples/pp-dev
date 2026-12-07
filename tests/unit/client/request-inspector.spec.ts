@@ -201,6 +201,23 @@ describe('Request Inspector page', () => {
     ]);
   });
 
+  // A URL only another user requested: the filtered list, which has no request of the user picked,
+  // rebuilt the user filter from its own requests, dropped the pick and listed the other user's.
+  it('keeps the user picked when a URL filter lists none of its requests', async () => {
+    const user = $('#user-select') as HTMLSelectElement;
+    const search = $('#search-input') as HTMLInputElement;
+
+    user.value = 'qa';
+    user.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    search.value = '/data';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(user.value).toBe('qa');
+    expect(document.querySelectorAll('.req-item')).toHaveLength(0);
+  });
+
   it('finds a request older than the latest ones listed, filtering on the server', async () => {
     const search = $('#search-input') as HTMLInputElement;
 

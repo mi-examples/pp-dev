@@ -174,7 +174,13 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
 
       allRequests = data.requests || [];
       updateStats(data);
-      updateUserOptions();
+
+      // The users come from the unfiltered list: a URL only another user requested left the user
+      // picked out of a filtered one, which then cleared the pick and listed that other user.
+      if (!query) {
+        updateUserOptions();
+      }
+
       applyFilter();
 
       // Not listed because filtered out: still kept, so still shown.
