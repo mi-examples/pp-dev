@@ -55,6 +55,7 @@ export function initSyncButton(
     $button.classList.toggle('syncing', syncing);
     $button.classList.toggle('disabled', !available);
     $button.title = available ? TITLE_AVAILABLE : TITLE_UNAVAILABLE;
+    $button.setAttribute('aria-label', $button.title);
 
     if (syncing) {
       $button.setAttribute('aria-busy', 'true');

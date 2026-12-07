@@ -89,10 +89,33 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
     userSelect.value = current === ORIGINAL_USER || names.includes(current) ? current : '';
   };
 
+  // What the list shows: a poll that brings nothing new leaves it, and the row with the focus, alone.
+  let renderedList = '';
+
   const renderList = () => {
+    const html = renderListHtml(filteredRequests, selectedId);
+
+    if (html === renderedList) {
+      return;
+    }
+
+    renderedList = html;
+
     const atBottom = listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 16;
 
-    listEl.innerHTML = renderListHtml(filteredRequests, selectedId);
+    // The row with the keyboard focus keeps it through a redraw (the list is polled).
+    const focusedId =
+      document.activeElement instanceof HTMLElement && listEl.contains(document.activeElement)
+        ? document.activeElement.dataset.id
+        : undefined;
+
+    listEl.innerHTML = html;
+
+    if (focusedId !== undefined) {
+      Array.from(listEl.querySelectorAll<HTMLElement>('.req-item'))
+        .find((el) => el.dataset.id === focusedId)
+        ?.focus({ preventScroll: true });
+    }
 
     if (atBottom && filteredRequests.length) {
       listEl.scrollTop = listEl.scrollHeight;
@@ -123,16 +146,45 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
     detailEmpty.style.display = 'flex';
   };
 
+  let listSeq = 0;
+
   const fetchList = async () => {
+    const seq = ++listSeq;
+    // The server lists the latest 500 of the requests it keeps: filtered by URL and method there,
+    // an older request is found too, not only among those 500.
+    const params = new URLSearchParams();
+
+    if (searchInput.value) {
+      params.set('search', searchInput.value);
+    }
+
+    if (methodSelect.value) {
+      params.set('method', methodSelect.value);
+    }
+
+    const query = params.toString();
+
     try {
-      const data = (await (await fetch('/@api/requests')).json()) as ListResponse;
+      const data = (await (await fetch('/@api/requests' + (query ? '?' + query : ''))).json()) as ListResponse;
+
+      // The filter changed meanwhile: a later request lists for it.
+      if (seq !== listSeq) {
+        return;
+      }
 
       allRequests = data.requests || [];
       updateStats(data);
-      updateUserOptions();
+
+      // The users come from the unfiltered list: a URL only another user requested left the user
+      // picked out of a filtered one, which then cleared the pick and listed that other user.
+      if (!query) {
+        updateUserOptions();
+      }
+
       applyFilter();
 
-      if (selectedId && !allRequests.find((r) => r.id === selectedId)) {
+      // Not listed because filtered out: still kept, so still shown.
+      if (selectedId && !query && !allRequests.find((r) => r.id === selectedId)) {
         selectedId = null;
         showDetailEmpty();
       }
@@ -341,8 +393,26 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   };
 
   document.addEventListener('click', onClick);
-  filterBar.addEventListener('input', applyFilter);
-  filterBar.addEventListener('change', applyFilter);
+
+  // A row is picked with Enter or Space too.
+  const onListKey = (event: KeyboardEvent) => {
+    const item = event.target instanceof HTMLElement && event.target.matches('.req-item') ? event.target : null;
+
+    if (item?.dataset.id && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      void selectRequest(item.dataset.id);
+    }
+  };
+
+  listEl.addEventListener('keydown', onListKey);
+
+  const onFilter = () => {
+    applyFilter();
+    void fetchList();
+  };
+
+  filterBar.addEventListener('input', onFilter);
+  filterBar.addEventListener('change', onFilter);
 
   showTheme(getStoredTheme());
   void fetchList();
@@ -352,7 +422,8 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   return () => {
     clearInterval(poll);
     document.removeEventListener('click', onClick);
-    filterBar.removeEventListener('input', applyFilter);
-    filterBar.removeEventListener('change', applyFilter);
+    listEl.removeEventListener('keydown', onListKey);
+    filterBar.removeEventListener('input', onFilter);
+    filterBar.removeEventListener('change', onFilter);
   };
 }

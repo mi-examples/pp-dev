@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { getOriginalMeta, getTabUserName, initUsersPanel } from '../../../src/client/users-panel.js';
+import {
+  DEFAULT_SWITCH_DELAY,
+  getOriginalMeta,
+  getTabUserName,
+  initUsersPanel,
+  type UsersPanelHooks,
+} from '../../../src/client/users-panel.js';
 
 /** PP-4597: the dev panel's "Users" popover. */
 
@@ -63,10 +69,11 @@ describe('initUsersPanel', () => {
     vi.restoreAllMocks();
   });
 
-  async function openPopover() {
+  async function openPopover(hooks?: UsersPanelHooks) {
     const $panel = makePanel();
 
-    initUsersPanel($panel);
+    // jsdom has no navigation: a reload is a stub unless a test passes its own.
+    initUsersPanel($panel, { reload: vi.fn(), ...hooks });
     $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!.click();
     await flush();
 
@@ -310,43 +317,52 @@ describe('initUsersPanel', () => {
     expect($error.textContent).toBe('A user named "viewer" already exists');
   });
 
-  it('switches the default user', async () => {
-    const $panel = await openPopover();
+  const afterDefaultSwitch = () => new Promise((resolve) => setTimeout(resolve, DEFAULT_SWITCH_DELAY + 50));
+  const defaultPuts = () =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) => url === '/@api/users/default' && (init as RequestInit)?.method === 'PUT',
+    );
+
+  // The page was rendered as the user before, and only its new requests went as the new one.
+  it('switches the default user, and reloads localhost to show the page as that user', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
     const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
 
     $you.checked = true;
     $you.dispatchEvent(new Event('change'));
-    await flush();
+    await afterDefaultSwitch();
 
     expect(fetchMock).toHaveBeenCalledWith(
       '/@api/users/default',
       expect.objectContaining({ method: 'PUT', body: JSON.stringify({ name: null }) }),
     );
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  // Two quick switches sent two PUTs and two refreshes; the first refresh's answer, arriving last,
-  // drew the default of the first switch (until the 3-second refresh put it right).
-  it('shows the default of the later of two quick switches, whichever answer comes first', async () => {
-    const $panel = await openPopover();
-    let answerFirst: (() => void) | undefined;
-    let refreshes = 0;
+  it('keeps the page when the server refuses the switch', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
 
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === 'PUT') {
-        return json(200, { ok: true });
-      }
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? json(409, { error: 'No' }) : json(200, usersResponse),
+    );
 
-      if (++refreshes === 1) {
-        await new Promise<void>((resolve) => {
-          answerFirst = resolve;
-        });
+    const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
 
-        return json(200, { ...usersResponse, defaultUser: 'qa' });
-      }
+    $you.checked = true;
+    $you.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+    await flush();
 
-      return json(200, { ...usersResponse, defaultUser: null });
-    });
+    expect(reload).not.toHaveBeenCalled();
+    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default:checked')!.value).toBe('viewer');
+  });
 
+  // Arrow keys move through the radios one change at a time: each sent a PUT, and each would reload.
+  it('sends only the last of quick picks', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
     const $qa = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value="qa"]')!;
     const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
 
@@ -354,18 +370,166 @@ describe('initUsersPanel', () => {
     $qa.dispatchEvent(new Event('change'));
     $you.checked = true;
     $you.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+
+    expect(defaultPuts()).toHaveLength(1);
+    expect(defaultPuts()[0]![1]).toMatchObject({ body: JSON.stringify({ name: null }) });
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // Picked again while a slow PUT ran: its answer reloaded the page under the later pick, whose PUT
+  // never went.
+  it('sends a pick made while the PUT before it runs, and reloads on the latest answer only', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
+    const $qa = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value="qa"]')!;
+    const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
+    let answerFirst: (response: Response) => void = () => {};
+
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answerFirst = resolve)));
+    $qa.checked = true;
+    $qa.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+    $you.checked = true;
+    $you.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+
+    // The second PUT waits for the first.
+    expect(defaultPuts()).toHaveLength(1);
+
+    answerFirst(json(200, { defaultUser: 'qa' }));
     await flush();
     await flush();
 
-    expect(refreshes).toBe(2);
-    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!.checked).toBe(true);
+    expect(defaultPuts().map(([, init]) => (init as RequestInit).body)).toEqual([
+      JSON.stringify({ name: 'qa' }),
+      JSON.stringify({ name: null }),
+    ]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
 
-    answerFirst!();
-    await flush();
+  // A refresh while a pick's PUT was on its way saw the default it had already applied and reloaded,
+  // before a later pick's PUT went.
+  it('leaves the reload to the pick on its way, not to a refresh that sees it applied', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
+    const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
+    let answerPut: (response: Response) => void = () => {};
+
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
+      init?.method === 'PUT'
+        ? new Promise<Response>((resolve) => (answerPut = resolve))
+        : Promise.resolve(json(200, { ...usersResponse, defaultUser: null })),
+    );
+    $you.checked = true;
+    $you.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+    document.dispatchEvent(new Event('visibilitychange'));
     await flush();
 
-    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!.checked).toBe(true);
-    expect($panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value="qa"]')!.checked).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+
+    answerPut(json(200, { defaultUser: null }));
+    await flush();
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // A disabled button loses the focus at once: asked after × was disabled, the confirm had nothing to
+  // give the focus back to.
+  it('asks before disabling ×, so the confirm can give the focus back to it', async () => {
+    let disabledWhenAsked: boolean | undefined;
+    const confirmModal = vi.fn(async () => {
+      disabledWhenAsked = document.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.disabled;
+
+      return false;
+    });
+    const $panel = await openPopover({ confirmModal });
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(confirmModal).toHaveBeenCalledTimes(1);
+    expect(disabledWhenAsked).toBe(false);
+  });
+
+  // Removing localhost's default user makes localhost work as you: the page stayed as the user's.
+  it('reloads localhost when its default user is removed, and only then', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload, confirmModal: async () => true });
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="qa"]')!.click();
+    await flush();
+
+    expect(reload).not.toHaveBeenCalled();
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  // A user's host always works as its user: the default changes nothing there.
+  it("keeps a user's tab when the default changes", async () => {
+    const { jsdom } = globalThis as unknown as { jsdom: { reconfigure(opts: { url: string }): void } };
+
+    jsdom.reconfigure({ url: 'http://qa.localhost:3000/' });
+
+    try {
+      const reload = vi.fn();
+      const $panel = await openPopover({ reload });
+      const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
+
+      $you.checked = true;
+      $you.dispatchEvent(new Event('change'));
+      await afterDefaultSwitch();
+
+      expect(defaultPuts()).toHaveLength(1);
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      jsdom.reconfigure({ url: 'http://localhost:3000/' });
+    }
+  });
+
+  // On localhost working as a saved user the panel looked as it does working as you.
+  it('marks the panel on localhost while it works as a saved user', async () => {
+    const $panel = await openPopover();
+    const $btn = $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!;
+
+    expect($panel.classList.contains('pp-dev-info--user-tab')).toBe(true);
+    expect($btn.title).toBe('This tab works as viewer. Users…');
+  });
+
+  it('leaves the panel unmarked on localhost while it works as you', async () => {
+    fetchMock.mockImplementation(async () => json(200, { ...usersResponse, defaultUser: null }));
+
+    const $panel = await openPopover();
+
+    expect($panel.classList.contains('pp-dev-info--user-tab')).toBe(false);
+    expect($panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!.title).not.toContain('works as');
+  });
+
+  // A default changed in another tab (a user's tab included) left localhost rendered as the old
+  // one, only relabelled, while its new requests went as the new one.
+  it('reloads localhost once another tab changed its default user, when it is shown again', async () => {
+    const reload = vi.fn();
+
+    await openPopover({ reload });
+    fetchMock.mockImplementation(async () => json(200, { ...usersResponse, defaultUser: 'qa' }));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload localhost for a refresh with the same default user', async () => {
+    const reload = vi.fn();
+
+    await openPopover({ reload });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+
+    expect(reload).not.toHaveBeenCalled();
   });
 
   describe('refreshing while open', () => {
@@ -414,6 +578,55 @@ describe('initUsersPanel', () => {
       await flush();
 
       expect((document.activeElement as HTMLElement).dataset.focusKey).toBe('qa:remove');
+    });
+  });
+
+  // The button said nothing of its popover, the focus stayed behind it and was not given back, and
+  // Escape in the edit form closed the whole popover.
+  describe('with the keyboard', () => {
+    const escape = () =>
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+
+    it('says it opens a popover, takes the focus into it and gives it back on Escape', async () => {
+      const $panel = await openPopover();
+      const $btn = $panel.querySelector<HTMLButtonElement>('.pp-dev-info__users-btn')!;
+      const $popover = $panel.querySelector<HTMLElement>('.pp-dev-info__users')!;
+
+      expect($btn.getAttribute('aria-haspopup')).toBe('dialog');
+      expect($btn.getAttribute('aria-expanded')).toBe('true');
+      expect($popover.getAttribute('role')).toBe('dialog');
+      expect($popover.getAttribute('aria-label')).toBe('Users');
+      expect($popover.contains(document.activeElement)).toBe(true);
+
+      escape();
+
+      expect($panel.querySelector('.pp-dev-info__users')).toBeNull();
+      expect($btn.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe($btn);
+    });
+
+    it('closes only the edit form on Escape in it, back on its Edit button', async () => {
+      const $panel = await openPopover();
+
+      $panel.querySelector<HTMLButtonElement>('[data-edit="viewer"]')!.click();
+      expect(document.activeElement).toBe($panel.querySelector('.pp-dev-info__users-edit-name'));
+
+      escape();
+
+      expect($panel.querySelector('.pp-dev-info__users')).not.toBeNull();
+      expect($panel.querySelector('.pp-dev-info__users-edit')).toBeNull();
+      expect(document.activeElement).toBe($panel.querySelector('[data-edit="viewer"]'));
+    });
+
+    it('goes back to the Edit button on Cancel', async () => {
+      const $panel = await openPopover();
+
+      $panel.querySelector<HTMLButtonElement>('[data-edit="viewer"]')!.click();
+      $panel.querySelector<HTMLButtonElement>('[data-cancel-edit]')!.click();
+
+      expect(document.activeElement).toBe($panel.querySelector('[data-edit="viewer"]'));
     });
   });
 
@@ -556,6 +769,55 @@ describe('initUsersPanel', () => {
     await flush();
 
     expect(fetchMock).toHaveBeenCalledWith('/@api/users/viewer', expect.objectContaining({ method: 'DELETE' }));
+  });
+
+  it('removes a user once on a double click, without a false error', async () => {
+    const $panel = await openPopover();
+    const $remove = $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!;
+
+    $remove.click();
+    $remove.click();
+    await flush();
+
+    const deletes = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+
+    expect(deletes).toHaveLength(1);
+    expect($panel.querySelector<HTMLElement>('.pp-dev-info__users-error')?.hidden ?? true).toBe(true);
+  });
+
+  // A click on × removed the user at once, with no way back: its saved token had to be added again.
+  it('asks before removing a user, and removes it only once confirmed', async () => {
+    const confirmModal = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const $panel = await openPopover({ confirmModal });
+    const deletes = () =>
+      fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(confirmModal).toHaveBeenCalledWith(expect.objectContaining({ confirmText: 'Remove viewer' }));
+    expect(deletes()).toHaveLength(0);
+
+    $panel.querySelector<HTMLButtonElement>('[data-remove="viewer"]')!.click();
+    await flush();
+
+    expect(deletes()).toHaveLength(1);
+  });
+
+  // The confirm sits outside the popover: a click on it, or Escape to close it, closed the popover too.
+  it('stays open while its confirm is answered', async () => {
+    const $panel = await openPopover({ confirmModal: () => new Promise<boolean>(() => {}) });
+    const $overlay = document.createElement('div');
+
+    $overlay.className = 'pp-dev-info__confirm-overlay';
+    $overlay.innerHTML = '<button type="button">Cancel</button>';
+    document.body.appendChild($overlay);
+    $overlay.querySelector('button')!.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    expect($panel.querySelector('.pp-dev-info__settings.pp-dev-info__users')).not.toBeNull();
+
+    $overlay.remove();
   });
 
   it('explains when users are not available', async () => {

@@ -325,6 +325,12 @@ $pp-dev-dark-colors: (
       &:hover {
         opacity: 0.9;
       }
+
+      // The page's own styles may take the outline away: the button with the keyboard focus shows one.
+      &:focus-visible {
+        outline: 2px solid var(--pp-dev-info-color-primary);
+        outline-offset: 2px;
+      }
     }
   }
 
@@ -373,6 +379,21 @@ $pp-dev-dark-colors: (
       list-style: none;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
+    }
+
+    // What is in a button takes the button's colour: the reset above gave every element the panel's,
+    // so an icon drawn in currentColor kept it whatever its button's state (disabled, hover, the
+    // white of a saved user's tab).
+    button *,
+    svg,
+    svg * {
+      color: inherit;
+    }
+
+    // The reset takes every outline away: the control with the keyboard focus shows one.
+    :focus-visible {
+      outline: 2px solid var(--pp-dev-info-color-primary);
+      outline-offset: 1px;
     }
 
     &__content {
@@ -653,6 +674,11 @@ $pp-dev-dark-colors: (
     &__settings {
       position: absolute;
       min-width: 216px;
+      // The panel's height, the 8px gap and 8px to the far edge: a short window (DevTools docked
+      // below) cut off the popover's far end, which could not be reached.
+      max-height: calc(100vh - #{$pp-dev-height + 16px});
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 12px;
       display: flex;
       flex-direction: column;

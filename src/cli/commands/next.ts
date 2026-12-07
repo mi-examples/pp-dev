@@ -438,9 +438,9 @@ export function registerNextCommand(cli: CAC): void {
           /** Where an allowed upgrade goes; set with a backend (the dev-panel WebSocket, then Next's HMR). */
           let forwardUpgrade: ((req: IncomingMessage, socket: Socket, head: Buffer) => void) | null = null;
 
-          // Every upgrade, with or without a backend: the Host check first. On its first request Next
-          // adds an upgrade listener of its own to this server (setupWebSocketHandler), after this one;
-          // without a backend that listener takes every upgrade this check lets through. It also sees
+          // Every upgrade, with or without a backend: the Host check first. Next's own upgrade listener
+          // (setupWebSocketHandler, below) comes after this one; without a backend that listener takes
+          // every upgrade this check lets through. It also sees
           // the refused ones, on a socket that already has its 403, and refuses another site's Origin
           // itself (allowedDevOrigins).
           const onUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
@@ -453,13 +453,19 @@ export function registerNextCommand(cli: CAC): void {
             if (forwardUpgrade) {
               forwardUpgrade(req, socket, head);
             } else if ((httpServer as Server).listeners('upgrade').every((listener) => listener === onUpgrade)) {
-              // Nothing else can take it yet: before Next's first request (an open tab's HMR
-              // reconnecting after a restart), the socket would hang. Closed, the client retries.
+              // Nothing else can take it (a Next.js without setupWebSocketHandler, before its first
+              // request): the socket would hang. Closed, the client retries.
               socket.destroy();
             }
           };
 
           httpServer.on('upgrade', onUpgrade);
+
+          // Next's own upgrade listener (its HMR) now, not on its first request: an open tab's HMR
+          // client reconnects to a restarted server before the tab requests a page, and until then
+          // the handler `forwardUpgrade` hands it to never answered. The hung socket also held up
+          // the dev panel's, as the browser keeps one connection per host in the CONNECTING state.
+          (nextApp as { setupWebSocketHandler?: (server: Server) => void }).setupWebSocketHandler?.(httpServer);
 
           // pp-dev's middlewares: the chain `pp-dev` builds too (middleware-chain.ts), run here on the
           // raw http server before Next.js.

@@ -21,7 +21,7 @@ import { createLogger } from './logger.js';
 import { colors } from './helpers/color.helper.js';
 import { writeFileAtomicSync } from './helpers/atomic-file.helper.js';
 import { originalSession, type SavedOriginalSession } from './original-session.js';
-import { describeTokenSettings } from '../shared/mi-environments.js';
+import { describeTokenSettings, miInstanceKey } from '../shared/mi-environments.js';
 
 const STORE_VERSION = 1;
 
@@ -322,6 +322,9 @@ export function startKeepingUsers(opts: {
   keepingWith = opts;
 
   const contextChanged = userRegistry.context !== context;
+  // Another MI instance: the proxy's bind() already kept the login of the old one and put back this
+  // one's. Another project on the same instance forgets the login (below).
+  const sameInstance = userRegistry.isOf(opts.miUrl);
 
   if (contextChanged) {
     // Detach the old file first: dropping the old instance's users must not empty its store.
@@ -331,8 +334,9 @@ export function startKeepingUsers(opts: {
   // The instance with the context, also for a context set before without one.
   userRegistry.useContext(context, opts.miUrl);
 
-  if (contextChanged) {
-    // Your MI session on localhost belongs to the old instance too.
+  // Not bound to this instance yet (no proxy bound it first): the login is the old one's.
+  if (contextChanged && (sameInstance || originalSession.instance !== miInstanceKey(opts.miUrl))) {
+    // Your MI session on localhost goes with the old project, or the old instance.
     originalSession.clear();
   }
 

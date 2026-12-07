@@ -1,6 +1,7 @@
 import type { Corner, PanelStateController } from './panel-state.js';
 import { CORNERS } from './panel-state.js';
 import { getStoredTheme, setTheme, type ThemeChoice } from './theme.js';
+import { initPopoverButton, popoverOpened, removePopover } from './popover-focus.js';
 
 const CORNER_TITLES: Record<Corner, string> = {
   'top-left': 'Top left',
@@ -114,6 +115,8 @@ export function initPanelSettings(
 
   let $popover: HTMLDivElement | null = null;
 
+  initPopoverButton($btn);
+
   const onDocClick = (ev: MouseEvent) => {
     const target = ev.target as Node;
 
@@ -133,7 +136,7 @@ export function initPanelSettings(
       return;
     }
 
-    $popover.remove();
+    removePopover($btn, $popover);
     $popover = null;
     document.removeEventListener('click', onDocClick, true);
     document.removeEventListener('keydown', onKeyDown, true);
@@ -204,6 +207,7 @@ export function initPanelSettings(
     });
 
     $panel.appendChild($popover);
+    popoverOpened($btn, $popover, 'Panel settings');
     document.addEventListener('click', onDocClick, true);
     document.addEventListener('keydown', onKeyDown, true);
     hooks?.onOpenChange?.(true);

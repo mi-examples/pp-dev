@@ -6,6 +6,9 @@ export const AUTO_HIDE_HIDE_DELAY = 500;
 const PEEKING_CLASS = 'is-peeking';
 const DRAGGING_CLASS = 'is-dragging';
 
+/** How far the pointer moves before a press on the handle is a drag, not a click. */
+export const DRAG_THRESHOLD = 4;
+
 /** Nearest screen corner for a viewport point; ties resolve toward bottom-right. */
 export function nearestCorner(x: number, y: number, viewportWidth: number, viewportHeight: number): Corner {
   const left = x < viewportWidth / 2;
@@ -23,8 +26,10 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * Drag the panel by its handle and snap to the nearest corner on release.
- * Pointer capture keeps the drag tracking over iframes and outside the window.
+ * Drag the panel by its handle and snap the panel's centre to the nearest corner on release.
+ * Pointer capture keeps the drag tracking over iframes and outside the window. A press that
+ * moves less than DRAG_THRESHOLD is a click and leaves the panel where it is: snapping by the
+ * pointer moved a wide panel, whose handle sits in the other half, to the other corner.
  */
 export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (corner: Corner) => void): void {
   let dragging = false;
@@ -33,6 +38,12 @@ export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (cor
   let offsetY = 0;
   let panelWidth = 0;
   let panelHeight = 0;
+  let startX = 0;
+  let startY = 0;
+  let moved = false;
+  /** The panel's top-left corner where the drag has taken it. */
+  let panelX = 0;
+  let panelY = 0;
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') {
@@ -40,7 +51,7 @@ export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (cor
     }
   };
 
-  const stop = (snap: boolean, ev?: PointerEvent) => {
+  const stop = (snap: boolean) => {
     if (!dragging) {
       return;
     }
@@ -64,8 +75,8 @@ export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (cor
     $panel.style.bottom = '';
     $panel.style.transform = '';
 
-    if (snap && ev) {
-      onSnap(nearestCorner(ev.clientX, ev.clientY, window.innerWidth, window.innerHeight));
+    if (snap && moved) {
+      onSnap(nearestCorner(panelX + panelWidth / 2, panelY + panelHeight / 2, window.innerWidth, window.innerHeight));
     }
   };
 
@@ -73,6 +84,8 @@ export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (cor
     const x = clamp(ev.clientX - offsetX, 0, Math.max(0, window.innerWidth - panelWidth));
     const y = clamp(ev.clientY - offsetY, 0, Math.max(0, window.innerHeight - panelHeight));
 
+    panelX = x;
+    panelY = y;
     $panel.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   };
 
@@ -89,6 +102,9 @@ export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (cor
     offsetY = ev.clientY - rect.top;
     panelWidth = rect.width;
     panelHeight = rect.height;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    moved = false;
 
     $handle.setPointerCapture(ev.pointerId);
     $panel.classList.add(DRAGGING_CLASS);
@@ -108,18 +124,30 @@ export function initDrag($panel: HTMLElement, $handle: HTMLElement, onSnap: (cor
   });
 
   $handle.addEventListener('pointermove', (ev: PointerEvent) => {
-    if (dragging) {
-      moveTo(ev);
+    if (!dragging) {
+      return;
     }
+
+    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) {
+      return;
+    }
+
+    moved = true;
+    moveTo(ev);
   });
 
-  $handle.addEventListener('pointerup', (ev: PointerEvent) => stop(true, ev));
+  $handle.addEventListener('pointerup', () => stop(true));
   $handle.addEventListener('pointercancel', () => stop(false));
 }
 
 export interface AutoHideHandle {
   /** Force the panel to stay revealed (e.g. while the settings popover is open). */
   keepPeeked(on: boolean): void;
+  /**
+   * Auto-hide was just turned on: reveal the panel if it must stay revealed. Ticked in the open
+   * settings popover, it slid away with the popover in it, as nothing had added `is-peeking`.
+   */
+  refresh(): void;
 }
 
 /**
@@ -189,6 +217,13 @@ export function initAutoHide($panel: HTMLElement, isActive: () => boolean): Auto
         $panel.classList.add(PEEKING_CLASS);
       } else {
         scheduleHide();
+      }
+    },
+    refresh() {
+      if (isActive() && shouldStayPeeked()) {
+        window.clearTimeout(showTimer);
+        window.clearTimeout(hideTimer);
+        $panel.classList.add(PEEKING_CLASS);
       }
     },
   };

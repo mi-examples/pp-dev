@@ -225,6 +225,7 @@ describe('dev server setup', () => {
           ],
           // No command registered a way to restart here.
           canSwitch: false,
+          switchKeepsUsers: false,
         });
 
         // A server started again after a failed switch says why, for the tabs that wait for it.

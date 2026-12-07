@@ -43,9 +43,17 @@ export function renderSkeleton(): string {
 // shared by the tag-level static option list and each list-column's own "options" (see
 // listItemFieldsHtml()), since both follow the same { id, text } | string shape.
 export function normalizeOptionEntry(o: OptionEntry): NormalizedOption {
-  return typeof o === 'string'
-    ? { id: o, text: o }
-    : { id: String(o.id), text: String(o.text != null ? o.text : o.id) };
+  return typeof o === 'object' && o !== null
+    ? { id: String(o.id), text: String(o.text != null ? o.text : o.id) }
+    : { id: String(o), text: String(o) };
+}
+
+/**
+ * The options of a list, without its empty entries: a null among them (hand-edited JSON) threw
+ * while the Values tab rendered, which stayed on the loading skeleton.
+ */
+export function normalizeOptionList(list: readonly unknown[]): NormalizedOption[] {
+  return list.filter((o) => o != null).map((o) => normalizeOptionEntry(o as OptionEntry));
 }
 
 export function sourceBadgeHtml(source: string | null | undefined): string {

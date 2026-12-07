@@ -4,7 +4,7 @@
 import {
   actionAttrs,
   escapeHtml,
-  normalizeOptionEntry,
+  normalizeOptionList,
   renderSkeleton,
   sourceBadgeHtml,
   typeBadgeHtml,
@@ -15,7 +15,6 @@ import type {
   JsonIssue,
   ListColumn,
   NormalizedOption,
-  OptionEntry,
   SchemaTag,
   ValueRow,
   ValuesState,
@@ -70,7 +69,7 @@ export function normalizeStaticOptions(tag: SchemaTag | undefined): NormalizedOp
     return [];
   }
 
-  return (opts as OptionEntry[]).map(normalizeOptionEntry);
+  return normalizeOptionList(opts);
 }
 
 function labelForOption(options: NormalizedOption[], id: string): string {
@@ -166,9 +165,10 @@ function selectValueWidget(tag: SchemaTag, row: ValueRow, i: number): string {
 export function listConfigFor(tag: SchemaTag | undefined): ListColumn[] | null {
   const opts = tag && tag.additional_options;
 
-  return Array.isArray(opts) && opts.length
-    ? (opts as (string | ListColumn)[]).map((c) => (typeof c === 'string' ? { name: c, type: 'textarea' } : c))
-    : null;
+  // A null among the columns (hand-edited JSON) is no column: it threw while the tab rendered.
+  const columns = Array.isArray(opts) ? (opts as (string | ListColumn | null)[]).filter((c) => c != null) : [];
+
+  return columns.length ? columns.map((c) => (typeof c === 'string' ? { name: c, type: 'textarea' } : c)) : null;
 }
 
 export function parseListItems(row: ValueRow): unknown[] | null {
@@ -299,20 +299,34 @@ function listItemFieldsHtml(config: ListColumn[] | null, item: unknown, i: numbe
         // Each entry may be a plain string or a { id, text } object (e.g. {"text":"Yes","id":"Y"}) —
         // normalize before use, or an object entry stringifies to "[object Object]" for both the
         // <option> value and its label.
-        const opts = (Array.isArray(col.options) ? col.options : []).map(normalizeOptionEntry);
+        const opts = normalizeOptionList(Array.isArray(col.options) ? col.options : []);
         const selected = isMulti ? val.split(',').filter(Boolean) : [val];
-        const optionsHtml = opts
-          .map(
-            (o) =>
-              '<option value="' +
-              escapeHtml(o.id) +
-              '"' +
-              (selected.indexOf(o.id) !== -1 ? ' selected' : '') +
-              '>' +
-              escapeHtml(o.text) +
-              '</option>',
-          )
-          .join('');
+        // A single select shows its first option when none is selected, though the item keeps an
+        // empty value (a new item, a missing key), and picking the option it shows changes
+        // nothing. An empty choice, and the item's own value when it isn't an option, say what is
+        // stored.
+        const extraHtml = isMulti
+          ? ''
+          : '<option value=""' +
+            (val ? '' : ' selected') +
+            '>—</option>' +
+            (val && !opts.some((o) => o.id === val)
+              ? '<option value="' + escapeHtml(val) + '" selected>' + escapeHtml(val) + ' (not an option)</option>'
+              : '');
+        const optionsHtml =
+          extraHtml +
+          opts
+            .map(
+              (o) =>
+                '<option value="' +
+                escapeHtml(o.id) +
+                '"' +
+                (selected.indexOf(o.id) !== -1 ? ' selected' : '') +
+                '>' +
+                escapeHtml(o.text) +
+                '</option>',
+            )
+            .join('');
 
         return (
           '<div class="ve-values-field">' +
