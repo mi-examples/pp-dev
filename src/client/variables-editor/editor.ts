@@ -313,7 +313,12 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // In raw mode the file's text, not the textarea's (which may hold edits): the diff shown
     // before a save compares with it.
     jsonBaseline.schema = freshRawMode ? data.raw || '' : schemaJsonOf(data, freshRows);
-    baseVersions.schema = data.version;
+
+    // The version goes with the rows on screen: kept edits were made on the older one, and with the
+    // newer one their save went over the change this load brought without asking.
+    if (!edited) {
+      baseVersions.schema = data.version;
+    }
 
     return !edited;
   }
@@ -386,7 +391,11 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }
 
     jsonBaseline.values = snapshotValuesJson(freshRows);
-    baseVersions.values = data.version;
+
+    // As for the schema: kept edits stay on the version they were made on.
+    if (!edited) {
+      baseVersions.values = data.version;
+    }
 
     return !edited;
   }

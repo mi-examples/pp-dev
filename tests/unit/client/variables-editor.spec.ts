@@ -983,6 +983,32 @@ describe('Variables Editor page', () => {
         }
       });
 
+      // A load that finished after the typing began kept the edits but took the newer version: the
+      // save, made on the older values, went over the change that load brought without asking.
+      it('keeps edits made during a load on the version they were made on', async () => {
+        let answerRefresh: (response: FetchResponse) => void = () => {};
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockImplementationOnce(() => new Promise<FetchResponse>((resolve) => (answerRefresh = resolve)))
+          .mockResolvedValueOnce(conflict('v2'));
+        const { dom, confirmSave } = await openEditor('values', fetch);
+
+        // A failed expectation must still stop the page: its listeners would act in the next tests.
+        try {
+          click('[data-action="refresh"]');
+          enter('#content .ve-values-detail input', 'edited');
+          answerRefresh(versioned(valuesResponse, 'v2'));
+          await flush();
+          await confirmSave();
+
+          expect(puts(fetch)).toEqual([{ tags, baseVersion: 'v1' }]);
+          expect(find('.ve-modal-ok').textContent).toBe('Save over it');
+        } finally {
+          dom.close();
+        }
+      });
+
       it('keeps the edits unsaved when saving over the change is declined', async () => {
         const fetch = vi
           .fn()
