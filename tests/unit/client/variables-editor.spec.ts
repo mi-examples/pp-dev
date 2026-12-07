@@ -1009,6 +1009,56 @@ describe('Variables Editor page', () => {
         }
       });
 
+      // Edits kept through a load stay on the older version; a discard put back the rows that load
+      // brought but kept that version, and the next save asked about a change that was not there.
+      it('saves on the version of the rows a discard put back', async () => {
+        let valuesLoads = 0;
+        let answerRefresh: (response: FetchResponse) => void = () => {};
+        const fetch = vi.fn((url: string, init?: RequestInit) => {
+          if (init?.method === 'PUT') {
+            return Promise.resolve(saved('v3'));
+          }
+
+          if (url.includes('/schema')) {
+            return Promise.resolve(schemaResponse);
+          }
+
+          valuesLoads += 1;
+
+          if (valuesLoads === 1) {
+            return Promise.resolve(versioned(valuesResponse, 'v1'));
+          }
+
+          if (valuesLoads === 2) {
+            return new Promise<FetchResponse>((resolve) => (answerRefresh = resolve));
+          }
+
+          // The reload after switching back never comes in time.
+          return new Promise<FetchResponse>(() => {});
+        });
+        const { dom, confirmSave } = await openEditor('values', fetch);
+
+        // A failed expectation must still stop the page: its listeners would act in the next tests.
+        try {
+          click('[data-action="refresh"]');
+          enter('#content .ve-values-detail input', 'kept');
+          answerRefresh(versioned(valuesResponse, 'v2'));
+          await flush();
+
+          // Discarded on the way to the Schema tab, then back to Values.
+          click('#tab-schema');
+          click('.ve-modal-ok');
+          await flush();
+          click('#tab-values');
+          enter('#content .ve-values-detail input', 'edited');
+          await confirmSave();
+
+          expect(puts(fetch)).toEqual([{ tags, baseVersion: 'v2' }]);
+        } finally {
+          dom.close();
+        }
+      });
+
       it('keeps the edits unsaved when saving over the change is declined', async () => {
         const fetch = vi
           .fn()

@@ -566,6 +566,9 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
         schemaState = structuredClone(loadedSchema.state);
         schemaRows = loadedSchema.rows.map((t) => Object.assign({}, t));
         rawMode = loadedSchema.rawMode;
+        // The version of the rows put back: edits kept through a load stayed on the older one, and a
+        // save after the discard asked about a change that was not there.
+        baseVersions.schema = loadedSchema.state.version;
       }
 
       return;
@@ -574,6 +577,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     if (valuesState) {
       valueRows = (valuesState.combined || []).map((e) => Object.assign({}, e));
       valuesEnvironment = valuesState.environment;
+      baseVersions.values = valuesState.version;
     }
   }
 
@@ -1323,7 +1327,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
    * A save that ends with newer edits has no reload to do that, and a discard put the schema back
    * as it was before the save.
    */
-  function rememberSavedSchema(raw: string) {
+  function rememberSavedSchema(raw: string, version: string | undefined) {
     let schema: SchemaDocument | null = null;
 
     try {
@@ -1337,7 +1341,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }
 
     loadedSchema = {
-      state: { exists: true, schema, raw },
+      state: { exists: true, schema, raw, version },
       rows: schema ? schema.tags.map((t) => Object.assign({}, t)) : [],
       rawMode: !schema,
     };
@@ -1361,7 +1365,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // the lines just saved as changes again).
     jsonBaseline.schema = raw;
     baseVersions.schema = data.version;
-    rememberSavedSchema(raw);
+    rememberSavedSchema(raw, data.version);
 
     if (hasNewerEdits) {
       showBanner('warning', message + '<div>Newer edits remain unsaved.</div>', true);
@@ -2217,6 +2221,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
 
     if (valuesState) {
       valuesState.combined = tags.map((t) => ({ name: t.name, value: t.value }));
+      valuesState.version = data.version;
     }
 
     // The JSON issues bar may have been worked out while the PUT ran, against the old values: the
