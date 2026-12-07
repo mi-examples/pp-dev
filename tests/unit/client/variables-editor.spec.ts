@@ -955,6 +955,34 @@ describe('Variables Editor page', () => {
         dom.close();
       });
 
+      // A refresh finishing while the diff was open brought a newer version, which the save then sent
+      // with the values made on the older one: a change in MI was saved over without asking.
+      it('sends the version its diff was made on, also after a refresh finishes under it', async () => {
+        let answerRefresh: (response: FetchResponse) => void = () => {};
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockImplementationOnce(() => new Promise<FetchResponse>((resolve) => (answerRefresh = resolve)))
+          .mockResolvedValueOnce(saved('v3'))
+          .mockResolvedValue(versioned(valuesResponse, 'v3'));
+        const { dom } = await openEditor('values', fetch);
+
+        // A failed expectation must still stop the page: its listeners would act in the next tests.
+        try {
+          click('[data-action="refresh"]');
+          enter('#content .ve-values-detail input', 'edited');
+          click('#save-btn');
+          answerRefresh(versioned(valuesResponse, 'v2'));
+          await flush();
+          click('.ve-modal-ok');
+          await flush();
+
+          expect(puts(fetch)).toEqual([{ tags, baseVersion: 'v1' }]);
+        } finally {
+          dom.close();
+        }
+      });
+
       it('keeps the edits unsaved when saving over the change is declined', async () => {
         const fetch = vi
           .fn()

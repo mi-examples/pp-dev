@@ -1160,7 +1160,9 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       return;
     }
 
-    showJsonDiffModal(beforeText, raw, () => commitSave(() => commitSchemaSave(raw)));
+    const baseVersion = baseVersions.schema;
+
+    showJsonDiffModal(beforeText, raw, () => commitSave(() => commitSchemaSave(raw, baseVersion)));
   }
 
   /** Runs a confirmed save, with Save off until it and its reload are done (see `saving`). */
@@ -1188,10 +1190,12 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     showBanner('error', 'Save failed: ' + escapeHtml((e instanceof Error && e.message) || String(e)), true);
   }
 
-  /** A save's body with the version it was made on, when the load named one. */
-  function withBaseVersion<T extends object>(body: T, tab: Tab): T & { baseVersion?: string } {
-    const baseVersion = baseVersions[tab];
-
+  /**
+   * A save's body with the version it was made on, when the load named one: taken with the save's
+   * baseline as the diff opens (a refresh finishing while it is open brings a newer version, and the
+   * save went over that change without asking).
+   */
+  function withBaseVersion<T extends object>(body: T, baseVersion: string | undefined): T & { baseVersion?: string } {
     return baseVersion === undefined ? body : { ...body, baseVersion };
   }
 
@@ -1330,9 +1334,9 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     };
   }
 
-  async function commitSchemaSave(raw: string) {
+  async function commitSchemaSave(raw: string, baseVersion: string | undefined) {
     const saveEditSeq = editSeq;
-    const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', withBaseVersion({ raw }, 'schema'));
+    const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', withBaseVersion({ raw }, baseVersion));
 
     if (!data) {
       return;
@@ -2146,16 +2150,24 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // brings the rows of the environment the server works with now, and with them its name, which
     // would have let these tags through the server's check.
     const environment = valuesEnvironment;
+    const baseVersion = baseVersions.values;
 
-    showJsonDiffModal(beforeText, afterText, () => commitSave(() => commitValuesSave(tags, afterText, environment)));
+    showJsonDiffModal(beforeText, afterText, () =>
+      commitSave(() => commitValuesSave(tags, afterText, environment, baseVersion)),
+    );
   }
 
-  async function commitValuesSave(tags: ValueRow[], afterText: string, environment: string | undefined) {
+  async function commitValuesSave(
+    tags: ValueRow[],
+    afterText: string,
+    environment: string | undefined,
+    baseVersion: string | undefined,
+  ) {
     const saveEditSeq = editSeq;
     // With the environment the values were loaded in: the server refuses them in another one.
     const data = await putSave<ValuesSaveResponse>(
       '/@api/variables/values',
-      withBaseVersion({ tags, ...(environment !== undefined ? { environment } : {}) }, 'values'),
+      withBaseVersion({ tags, ...(environment !== undefined ? { environment } : {}) }, baseVersion),
     );
 
     if (!data) {
