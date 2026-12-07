@@ -94,6 +94,12 @@ export class OriginalSession {
    */
   readonly #superseded = new Set<string>();
 
+  /**
+   * The logins of the other MI instances this process worked with, by instance: bound to one again (a
+   * `pp-dev` switch of the MI environment, in the same process), its login is back.
+   */
+  readonly #kept = new Map<string, SavedOriginalSession>();
+
   readonly #changeListeners = new Set<() => void>();
 
   readonly #logger = createLogger();
@@ -138,11 +144,38 @@ export class OriginalSession {
     const key = miInstanceKey(instance);
 
     if (this.#instance !== undefined && this.#instance !== key) {
-      this.clear();
+      const kept = this.#kept.get(key);
+
+      this.#keepFor(key);
+
+      if (kept) {
+        this.#putBack(kept);
+      } else {
+        this.clear();
+      }
     }
 
     this.#instance = key;
     this.#check = check;
+  }
+
+  /** Forgets the logins kept for other MI instances (see {@link bind}). */
+  forgetKept(): void {
+    this.#kept.clear();
+  }
+
+  /**
+   * Before working with `instance`: the login of now is kept for its instance when it is another one,
+   * and what was kept for `instance` is no longer (it is put back, or replaced).
+   */
+  #keepFor(instance: string | undefined): void {
+    if (this.#instance !== undefined && this.#instance !== instance) {
+      this.#kept.set(this.#instance, this.saveState());
+    }
+
+    if (instance !== undefined) {
+      this.#kept.delete(instance);
+    }
   }
 
   /** The MI instance bound ({@link bind}). */
@@ -211,8 +244,16 @@ export class OriginalSession {
     };
   }
 
-  /** Puts back what {@link saveState} took; a check under way now can't change it. */
+  /**
+   * Puts back what {@link saveState} took; a check under way now can't change it. The login of now is
+   * kept for its instance when it is another one.
+   */
   restoreState(saved: SavedOriginalSession): void {
+    this.#keepFor(saved.instance);
+    this.#putBack(saved);
+  }
+
+  #putBack(saved: SavedOriginalSession): void {
     this.#generation += 1;
     this.#checking = undefined;
     this.#instance = saved.instance;

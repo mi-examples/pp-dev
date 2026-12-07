@@ -128,7 +128,7 @@ describe('registerVariablesEditorRoutes', () => {
 
       await app.handlers.get('GET /@api/variables/schema')!({}, res);
 
-      expect(res.body).toEqual({ exists: false, schema: null, raw: null });
+      expect(res.body).toEqual({ exists: false, schema: null, raw: null, version: 'none' });
     });
 
     it('returns the parsed schema plus raw text for a valid file', async () => {
@@ -141,7 +141,7 @@ describe('registerVariablesEditorRoutes', () => {
 
       await app.handlers.get('GET /@api/variables/schema')!({}, res);
 
-      expect(res.body).toEqual({ exists: true, schema: { tags: [{ name: 'foo' }] }, raw });
+      expect(res.body).toEqual({ exists: true, schema: { tags: [{ name: 'foo' }] }, raw, version: expect.any(String) });
     });
 
     it('reports a parseError for a corrupt file, still returning raw text', async () => {
@@ -175,6 +175,7 @@ describe('registerVariablesEditorRoutes', () => {
         schema: null,
         raw,
         parseError: 'The root value must be a JSON object with a "tags" array.',
+        version: expect.any(String),
       });
     });
   });
@@ -273,6 +274,94 @@ describe('registerVariablesEditorRoutes', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body.warnings).toEqual([expect.stringContaining('"bad" has additional_options that are text')]);
+    });
+
+    // A change made to the file since the editor loaded it (by hand, by another tab) was lost.
+    describe('changed since the editor loaded it', () => {
+      const loaded = JSON.stringify({ tags: [{ name: 'a' }] });
+      const changed = JSON.stringify({ tags: [{ name: 'a' }, { name: 'added by hand' }] });
+      const saved = JSON.stringify({ tags: [{ name: 'b' }] });
+
+      async function versionOf(raw: string) {
+        const app = register({
+          distService: {
+            readPublicTemplateVariablesFile: vi.fn().mockResolvedValue(Buffer.from(raw)),
+          } as unknown as DistService,
+          miAPI: {} as unknown as MiAPI,
+        });
+        const res = makeRes();
+
+        await app.handlers.get('GET /@api/variables/schema')!({}, res);
+
+        return res.body.version as string;
+      }
+
+      function setupWithFile(onDisk: string) {
+        let file = onDisk;
+        const saveTemplateVariablesFile = vi.fn(async (buffer: Buffer) => {
+          file = buffer.toString('utf-8');
+        });
+        const distService = {
+          readPublicTemplateVariablesFile: vi.fn(async () => Buffer.from(file)),
+          saveTemplateVariablesFile,
+        } as unknown as DistService;
+        const app = register({ distService, miAPI: {} as unknown as MiAPI });
+        const save = async (body: unknown) => {
+          const res = makeRes();
+
+          await app.handlers.get('PUT /@api/variables/schema')!({ body }, res);
+
+          return res;
+        };
+
+        return { save, saveTemplateVariablesFile };
+      }
+
+      it('asks with a 409 that names the version on disk, without saving', async () => {
+        const { save, saveTemplateVariablesFile } = setupWithFile(changed);
+        const res = await save({ raw: saved, baseVersion: await versionOf(loaded) });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.body).toEqual({
+          code: 'CHANGED_SINCE_LOAD',
+          error: '__template_variables.json changed since the editor loaded it. Save over the change?',
+          version: await versionOf(changed),
+        });
+        expect(saveTemplateVariablesFile).not.toHaveBeenCalled();
+      });
+
+      it('saves on the version on disk, and answers with the version it wrote', async () => {
+        const { save, saveTemplateVariablesFile } = setupWithFile(changed);
+        const res = await save({ raw: saved, baseVersion: await versionOf(changed) });
+
+        expect(res.statusCode).toBe(200);
+        expect(saveTemplateVariablesFile).toHaveBeenCalledTimes(1);
+        expect(res.body.version).toBe(await versionOf(saved));
+      });
+
+      // Read back, the version was that of a change made right after the write (another tab, by
+      // hand), and the editor's next save, made on what it wrote, went over that change unasked.
+      it('answers with the version of what it wrote, not of a change made right after', async () => {
+        const { save, saveTemplateVariablesFile } = setupWithFile(loaded);
+        const written = saveTemplateVariablesFile.getMockImplementation()!;
+
+        saveTemplateVariablesFile.mockImplementation(async (buffer: Buffer) => {
+          await written(buffer);
+          // Someone else's save lands before this one reads the file back.
+          await written(Buffer.from(changed));
+        });
+
+        const res = await save({ raw: saved, baseVersion: await versionOf(loaded) });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.version).toBe(await versionOf(saved));
+      });
+
+      it('takes a missing file as a version of its own', async () => {
+        const { save } = setupWithFile(changed);
+
+        expect((await save({ raw: saved, baseVersion: 'none' })).statusCode).toBe(409);
+      });
     });
 
     it('answers with JSON when the file cannot be written', async () => {
@@ -509,6 +598,97 @@ describe('registerVariablesEditorRoutes', () => {
         const { save } = setup();
 
         expect((await save({ tags: [{ name: 'x' }] })).statusCode).toBe(400);
+      });
+    });
+
+    // A save is a full replacement: values changed in MI since the editor loaded them were put back.
+    describe('changed in MI since the editor loaded them', () => {
+      const loadedLive = [
+        { name: 'a', value: '1' },
+        { name: 'b', value: '2' },
+      ];
+
+      function setupWithLive(live: { name: string; value: string }[], deps: object = {}) {
+        let current = live;
+        const miAPI = {
+          applyPageVariables: vi.fn(async (tags: { name: string; value: string }[]) => {
+            current = tags;
+          }),
+          reloadPageVariables: vi.fn().mockResolvedValue(null),
+          getLivePageVariables: vi.fn(async () => current),
+          localPageVariables: null,
+        } as unknown as MiAPI;
+        const distService = {
+          readPublicTemplateVariablesFile: vi.fn().mockResolvedValue(null),
+        } as unknown as DistService;
+        const app = register({ distService, miAPI, ...deps });
+        const call = async (method: 'GET' | 'PUT', body?: unknown) => {
+          const res = makeRes();
+
+          await app.handlers.get(`${method} /@api/variables/values`)!({ body }, res);
+
+          return res;
+        };
+
+        return { miAPI, call };
+      }
+
+      it('asks with a 409 that names the version in MI, without saving', async () => {
+        const before = setupWithLive(loadedLive);
+        const baseVersion = (await before.call('GET')).body.version as string;
+        const { miAPI, call } = setupWithLive([{ name: 'a', value: 'changed in MI' }, loadedLive[1]!]);
+        const res = await call('PUT', { tags: [{ name: 'a', value: 'mine' }], baseVersion });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.body).toEqual({
+          code: 'CHANGED_SINCE_LOAD',
+          error: 'The values changed in MI since the editor loaded them. Save over the change?',
+          version: (await call('GET')).body.version,
+        });
+        expect(miAPI.applyPageVariables).not.toHaveBeenCalled();
+      });
+
+      it('takes the same values in another order as the same version', async () => {
+        const before = setupWithLive(loadedLive);
+        const baseVersion = (await before.call('GET')).body.version as string;
+        const { call } = setupWithLive([...loadedLive].reverse());
+
+        expect((await call('PUT', { tags: [{ name: 'a', value: 'mine' }], baseVersion })).statusCode).toBe(200);
+      });
+
+      it('answers a save with the version of the values in MI after it', async () => {
+        const { call } = setupWithLive(loadedLive);
+        const baseVersion = (await call('GET')).body.version as string;
+        const res = await call('PUT', { tags: [{ name: 'a', value: 'mine' }], baseVersion });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.version).toBe((await call('GET')).body.version);
+        expect(res.body.version).not.toBe(baseVersion);
+      });
+
+      it('asks only once the environment checks pass', async () => {
+        const staging = { name: 'staging', url: 'https://mi.staging.example.com/', appId: 42 };
+        const { call } = setupWithLive(loadedLive, { protectedEnvironment: staging });
+        const tags = [{ name: 'a', value: 'mine' }];
+        const asked = await call('PUT', { tags, baseVersion: 'stale' });
+
+        expect(asked.body.code).toBe('PROTECTED_ENVIRONMENT');
+
+        const confirmed = await call('PUT', {
+          tags,
+          baseVersion: 'stale',
+          confirmEnvironment: asked.body.confirmation,
+        });
+
+        expect(confirmed.body.code).toBe('CHANGED_SINCE_LOAD');
+
+        const overwritten = await call('PUT', {
+          tags,
+          baseVersion: confirmed.body.version,
+          confirmEnvironment: asked.body.confirmation,
+        });
+
+        expect(overwritten.statusCode).toBe(200);
       });
     });
 

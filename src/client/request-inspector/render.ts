@@ -54,7 +54,7 @@ export function renderListHtml(requests: RequestSummary[], selectedId: string | 
       const dur = r.duration != null ? formatDur(r.duration) : '…';
       const source = r.source || 'local';
 
-      return `<div class="req-item src-${source}${sel}" data-id="${esc(r.id)}">
+      return `<div class="req-item src-${source}${sel}" data-id="${esc(r.id)}" role="button" tabindex="0"${sel ? ' aria-current="true"' : ''}>
       <span class="method-badge ${methodClass(r.method)}">${esc(r.method)}</span>
       ${r.user ? `<span class="user-chip" title="From the tab of user ${esc(r.user)}">${esc(r.user)}</span>` : ''}
       <span class="req-url" title="${esc(r.url)}">${esc(r.url)}</span>

@@ -39,6 +39,8 @@ export interface SchemaState {
   raw: string | null;
   /** Why {@link schema} is `null`. */
   parseError?: string;
+  /** What a save sends back as `baseVersion`: the server asks before saving over a change. */
+  version?: string;
 }
 
 /** A variable's value as the Values tab edits it (MI's plain-string form). */
@@ -63,6 +65,8 @@ export interface ValuesState {
   local?: PageValue[] | null;
   /** The MI environment the values are of, sent back with a save (PP-4840). */
   environment?: string;
+  /** What a save sends back as `baseVersion`: the server asks before saving over a change in MI. */
+  version?: string;
 }
 
 /** A value in the JSON mode and file: a list-type value as a native JSON array. */
@@ -112,12 +116,16 @@ export interface ErrorBody {
   /** With `PROTECTED_ENVIRONMENT`: the environment's name, and what to send back as `confirmEnvironment`. */
   environment?: string;
   confirmation?: string;
+  /** With `CHANGED_SINCE_LOAD`: the version now, to save over it with. */
+  version?: string;
 }
 
 /** `PUT /@api/variables/schema`. */
 export interface SchemaSaveResponse {
   ok: boolean;
   warnings?: string[];
+  /** What the file holds after the save, the next save's `baseVersion`. */
+  version?: string;
 }
 
 /** `PUT /@api/variables/values`. */
@@ -127,6 +135,8 @@ export interface ValuesSaveResponse {
   local?: PageValue[] | null;
   /** Why the local pages weren't updated with the save. */
   localError?: string;
+  /** The values in MI after the save, the next save's `baseVersion`. */
+  version?: string;
 }
 
 /** `POST /@api/variables/values/local`. */

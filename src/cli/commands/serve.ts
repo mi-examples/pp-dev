@@ -244,36 +244,39 @@ export function registerServeCommand(cli: CAC): void {
       // new server failed to listen had stopped the running one already: a server starts again in the
       // environment it had, and its tabs learn why from it (they were told over the stopped one's
       // WebSocket, if at all).
-      setEnvSwitchHandler((name) =>
-        oneRestartAtATime(async () => {
-          const previous = process.env[PP_DEV_SWITCHED_ENV_VAR];
+      setEnvSwitchHandler(
+        (name) =>
+          oneRestartAtATime(async () => {
+            const previous = process.env[PP_DEV_SWITCHED_ENV_VAR];
 
-          process.env[PP_DEV_SWITCHED_ENV_VAR] = name;
+            process.env[PP_DEV_SWITCHED_ENV_VAR] = name;
 
-          const error = await startServer({ restart: true });
+            const error = await startServer({ restart: true });
 
-          if (error === undefined) {
-            return { ok: true } as const;
-          }
+            if (error === undefined) {
+              return { ok: true } as const;
+            }
 
-          if (previous === undefined) {
-            delete process.env[PP_DEV_SWITCHED_ENV_VAR];
-          } else {
-            process.env[PP_DEV_SWITCHED_ENV_VAR] = previous;
-          }
+            if (previous === undefined) {
+              delete process.env[PP_DEV_SWITCHED_ENV_VAR];
+            } else {
+              process.env[PP_DEV_SWITCHED_ENV_VAR] = previous;
+            }
 
-          if (!server) {
-            setEnvSwitchFailure({ name, error });
-            logger.warn(
-              colors.yellow(
-                `⚠️  The dev server did not start in the MI environment ${name}: starting it again as it was`,
-              ),
-            );
-            await startServer({ restart: true });
-          }
+            if (!server) {
+              setEnvSwitchFailure({ name, error });
+              logger.warn(
+                colors.yellow(
+                  `⚠️  The dev server did not start in the MI environment ${name}: starting it again as it was`,
+                ),
+              );
+              await startServer({ restart: true });
+            }
 
-          return { ok: false, error } as const;
-        }),
+            return { ok: false, error } as const;
+          }),
+        // One process: the users and the login stay with their MI instance (UserRegistry, OriginalSession).
+        { keepsUsers: true },
       );
 
       registerProcessHandlers({

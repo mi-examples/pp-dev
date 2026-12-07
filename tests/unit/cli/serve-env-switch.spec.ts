@@ -59,7 +59,7 @@ vi.mock('../../../src/shortcuts.js', () => ({ bindShortcuts: vi.fn() }));
 vi.mock('../../../src/cli/profiler.js', () => ({ stopProfiler: vi.fn(), profilerShortcuts: () => [] }));
 
 const { registerServeCommand } = await import('../../../src/cli/commands/serve.js');
-const { getEnvSwitchFailure, getPendingEnvSwitch, requestEnvSwitch, setEnvSwitchHandler } =
+const { getEnvSwitchFailure, getPendingEnvSwitch, requestEnvSwitch, setEnvSwitchHandler, switchKeepsUsers } =
   await import('../../../src/lib/env-switch.js');
 const { createConfigWatcher } = await import('../../../src/cli/config-watcher.js');
 const { userRegistry } = await import('../../../src/lib/user-registry.js');
@@ -102,6 +102,17 @@ describe('pp-dev — switching the MI environment', () => {
     expect(vite.servers[0].close).toHaveBeenCalled();
     expect(vite.servers[1].listen).toHaveBeenCalled();
     expect(process.env.PP_DEV_SWITCHED_ENV).toBe('stg70');
+  });
+
+  // One process: the users and the login stay with their MI instance, and the panel says so.
+  it('says a switch keeps the users with their MI instance, until the handler is taken back', async () => {
+    await serve();
+
+    expect(switchKeepsUsers()).toBe(true);
+
+    setEnvSwitchHandler(undefined);
+
+    expect(switchKeepsUsers()).toBe(false);
   });
 
   // The new server failed to listen after the running one was stopped: no server was left, and the

@@ -23,9 +23,29 @@
     <div class="app">
       <div class="toolbar">
         <span class="toolbar-title">🧩 Variables Editor</span>
-        <div class="tabs ve-template-only">
-          <button class="tab" id="tab-schema" data-action="switch-tab" data-tab="schema">Schema</button>
-          <button class="tab" id="tab-values" data-action="switch-tab" data-tab="values">Values</button>
+        <div class="tabs ve-template-only" role="tablist" aria-label="Variables">
+          <button
+            type="button"
+            class="tab"
+            id="tab-schema"
+            role="tab"
+            aria-controls="content"
+            data-action="switch-tab"
+            data-tab="schema"
+          >
+            Schema
+          </button>
+          <button
+            type="button"
+            class="tab"
+            id="tab-values"
+            role="tab"
+            aria-controls="content"
+            data-action="switch-tab"
+            data-tab="values"
+          >
+            Values
+          </button>
         </div>
         <span class="ve-loading-indicator ve-template-only" id="loading-indicator" style="display: none"
           ><span class="ve-loading-dot"></span>Refreshing…</span
