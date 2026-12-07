@@ -8,9 +8,11 @@ import {
   isNextServerProcess,
   loadPPDevConfigAfresh,
   onUnrequestedEnvSwitchFailure,
+  answerUsersRequests,
   reportNextServerReady,
   requestEnvSwitchFromSupervisor,
   superviseNextServer,
+  takeUsersFromSupervisor,
   type NextServerProcess,
 } from '../../../src/cli/next-supervisor.js';
 import {
@@ -18,6 +20,8 @@ import {
   SUPERVISOR_ENV_SWITCH_MESSAGE,
   SUPERVISOR_READY_MESSAGE,
   SUPERVISOR_SHUTDOWN_MESSAGE,
+  SUPERVISOR_USERS_MESSAGE,
+  SUPERVISOR_USERS_REQUEST_MESSAGE,
 } from '../../../src/lib/process-handlers.js';
 import type { ConfigWatcher } from '../../../src/cli/config-watcher.js';
 import { getEnvSwitchFailure } from '../../../src/lib/env-switch.js';
@@ -40,6 +44,13 @@ type FakeServer = EventEmitter &
     signalCode: NodeJS.Signals | null;
     exit(code: number | null, signal?: NodeJS.Signals | null): void;
     ready(): void;
+    /**
+     * The users it answers the supervisor's request with, as a server process does (see
+     * `answerUsersRequests`); `undefined`: it does not answer (hung, or not set up yet).
+     */
+    users?: unknown;
+    /** Asks the supervisor for the users of the process before it, as a new server process does. */
+    askForUsers(): void;
     /** The environment it was started with (forkNextServer passes this process's). */
     env?: Record<string, string | undefined>;
   };
@@ -52,8 +63,21 @@ function fakeServer(): FakeServer {
     send: vi.fn(),
     kill: vi.fn(),
   });
+  const server = proc as unknown as FakeServer;
+
+  proc.send.mockImplementation((message: { type?: string }) => {
+    if (message?.type === SUPERVISOR_USERS_REQUEST_MESSAGE && server.users !== undefined) {
+      queueMicrotask(() => proc.emit('message', { type: SUPERVISOR_USERS_MESSAGE, users: server.users }));
+    }
+
+    return true;
+  });
 
   return Object.assign(proc, {
+    users: null as unknown,
+    askForUsers() {
+      proc.emit('message', { type: SUPERVISOR_USERS_REQUEST_MESSAGE });
+    },
     exit(code: number | null, signal: NodeJS.Signals | null = null) {
       proc.exitCode = code;
       proc.signalCode = signal;
@@ -66,6 +90,10 @@ function fakeServer(): FakeServer {
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+/** How many shutdown messages `server` was sent. */
+const shutdownsSent = (server: FakeServer) =>
+  server.send.mock.calls.filter(([message]) => message?.type === SUPERVISOR_SHUTDOWN_MESSAGE).length;
 
 function setup(overrides: { checkConfig?: () => Promise<void>; mode?: string } = {}) {
   const servers: FakeServer[] = [];
@@ -100,6 +128,7 @@ function setup(overrides: { checkConfig?: () => Promise<void>; mode?: string } =
     },
     createWatcher,
     stopTimeoutMs: 30,
+    usersTimeoutMs: 30,
     processRef: processRef as never,
   });
 
@@ -242,7 +271,8 @@ describe('superviseNextServer', () => {
 
     await flush();
 
-    expect(servers[0].send).toHaveBeenCalledTimes(1);
+    // The users asked for, then the stop; neither waits for an answer the channel cannot bring.
+    expect(servers[0].send).toHaveBeenCalledTimes(2);
 
     servers[0].exit(0);
     await flush();
@@ -417,6 +447,244 @@ describe('superviseNextServer', () => {
     processRef.emit('exit');
 
     expect(servers[0].kill).toHaveBeenCalledWith('SIGKILL');
+  });
+});
+
+/**
+ * PP-4840: every restart of `pp-dev next` starts a new server process, and the users added in the dev
+ * panel and the login on localhost lived in the old one only: a config change or a switch of the MI
+ * environment lost them all. The supervisor now asks the running process for them before it stops it,
+ * and hands them to the next one when it asks as it starts.
+ */
+describe('superviseNextServer — handing the users over', () => {
+  afterEach(() => {
+    delete process.env.PP_DEV_SWITCHED_ENV;
+    delete process.env.PP_DEV_ENV_SWITCH_FAILURE;
+    delete process.env.PP_DEV_ENV_SWITCH_PENDING;
+  });
+
+  const handedTo = (server: FakeServer) =>
+    server.send.mock.calls
+      .filter(([message]) => message?.type === SUPERVISOR_USERS_MESSAGE)
+      .map(([message]) => (message as { users: unknown }).users);
+
+  const askedForUsers = (server: FakeServer) =>
+    server.send.mock.calls.filter(([message]) => message?.type === SUPERVISOR_USERS_REQUEST_MESSAGE).length;
+
+  it('has none for the first server process', () => {
+    const { servers } = setup();
+
+    servers[0].askForUsers();
+
+    expect(handedTo(servers[0])).toEqual([null]);
+  });
+
+  it('asks the running server for its users before it stops it on a config change, and hands them to the next', async () => {
+    const { servers, restart } = setup();
+
+    servers[0].users = { alice: 'token' };
+    servers[0].ready();
+
+    const restarted = restart();
+
+    await flush();
+
+    const sent = servers[0].send.mock.calls.map(([message]) => message?.type);
+
+    expect(sent).toEqual([SUPERVISOR_USERS_REQUEST_MESSAGE, SUPERVISOR_SHUTDOWN_MESSAGE]);
+
+    servers[0].exit(0);
+    await flush();
+    servers[1].askForUsers();
+
+    expect(handedTo(servers[1])).toEqual([{ alice: 'token' }]);
+
+    servers[1].ready();
+    await restarted;
+  });
+
+  it('hands them over on a switch of the MI environment, also to a server started again after a failed one', async () => {
+    const { servers } = setup();
+
+    servers[0].users = { alice: 'token' };
+    servers[0].ready();
+    servers[0].emit('message', { type: SUPERVISOR_ENV_SWITCH_MESSAGE, name: 'stg70' });
+    await flush();
+
+    expect(askedForUsers(servers[0])).toBe(1);
+
+    servers[0].exit(0);
+    await flush();
+    servers[1].askForUsers();
+
+    expect(handedTo(servers[1])).toEqual([{ alice: 'token' }]);
+
+    // It does not start in stg70: the server started again as it was gets the users of the one before.
+    servers[1].users = { changed: 'by the failed one' };
+    servers[1].exit(1);
+    await flush();
+
+    expect(askedForUsers(servers[1])).toBe(0);
+
+    servers[2].askForUsers();
+
+    expect(handedTo(servers[2])).toEqual([{ alice: 'token' }]);
+  });
+
+  it('keeps the users it has when the config refuses a switch', async () => {
+    const { servers } = setup({
+      checkConfig: async () => {
+        if (process.env.PP_DEV_SWITCHED_ENV === 'nourl') {
+          throw new Error('MI environment "nourl" has no URL');
+        }
+      },
+    });
+
+    servers[0].ready();
+    servers[0].emit('message', { type: SUPERVISOR_ENV_SWITCH_MESSAGE, name: 'nourl' });
+    await flush();
+
+    expect(askedForUsers(servers[0])).toBe(0);
+  });
+
+  it('stops a server that does not answer all the same, and hands the next the users it had', async () => {
+    const { servers, restart } = setup();
+
+    servers[0].users = { alice: 'token' };
+    servers[0].ready();
+
+    let restarted = restart();
+
+    await flush();
+    servers[0].exit(0);
+    await flush();
+    servers[1].askForUsers();
+    servers[1].users = undefined;
+    servers[1].ready();
+    await restarted;
+
+    restarted = restart();
+    await vi.waitFor(() => expect(shutdownsSent(servers[1])).toBe(1));
+    servers[1].exit(0);
+    await flush();
+    servers[2].askForUsers();
+    servers[2].ready();
+    await restarted;
+
+    expect(handedTo(servers[2])).toEqual([{ alice: 'token' }]);
+  });
+
+  // The server process exiting while it was asked for its users ended the supervisor, as an exit while it
+  // ran does, and the restart started a server that pp-dev's exit then ended.
+  it('goes on with the restart when the server exits while it is asked for its users', async () => {
+    const { servers, restart, processRef } = setup();
+
+    servers[0].users = { alice: 'token' };
+    servers[0].ready();
+
+    let restarted = restart();
+
+    await vi.waitFor(() => expect(shutdownsSent(servers[0])).toBe(1));
+    servers[0].exit(0);
+    await vi.waitFor(() => expect(servers).toHaveLength(2));
+    servers[1].ready();
+    await restarted;
+
+    // It does not answer, and exits on its own meanwhile.
+    servers[1].users = undefined;
+    restarted = restart();
+    await flush();
+    expect(askedForUsers(servers[1])).toBe(1);
+    expect(shutdownsSent(servers[1])).toBe(0);
+    servers[1].exit(1);
+    await vi.waitFor(() => expect(servers).toHaveLength(3));
+    servers[2].askForUsers();
+    servers[2].ready();
+    await restarted;
+
+    expect(processRef.exit).not.toHaveBeenCalled();
+    expect(handedTo(servers[2])).toEqual([{ alice: 'token' }]);
+
+    // The same on a switch of the MI environment.
+    servers[2].users = undefined;
+    servers[2].emit('message', { type: SUPERVISOR_ENV_SWITCH_MESSAGE, name: 'stg70' });
+    await flush();
+    expect(askedForUsers(servers[2])).toBe(1);
+    expect(shutdownsSent(servers[2])).toBe(0);
+    servers[2].exit(1);
+    await vi.waitFor(() => expect(servers).toHaveLength(4));
+    servers[3].askForUsers();
+    servers[3].ready();
+    await flush();
+
+    expect(processRef.exit).not.toHaveBeenCalled();
+    expect(handedTo(servers[3])).toEqual([{ alice: 'token' }]);
+  });
+
+  it('only hands them to the running server process', () => {
+    const { servers } = setup();
+    const stray = servers[0];
+
+    stray.exit(1);
+    stray.askForUsers();
+
+    expect(handedTo(stray)).toEqual([]);
+  });
+});
+
+describe('the server process side — users', () => {
+  it('asks the supervisor for the users of the process before, and resolves with its answer', async () => {
+    const proc = Object.assign(new EventEmitter(), { send: vi.fn() });
+    const taken = takeUsersFromSupervisor(proc as never);
+
+    expect(proc.send).toHaveBeenCalledWith({ type: SUPERVISOR_USERS_REQUEST_MESSAGE }, expect.any(Function));
+
+    proc.emit('message', { type: SUPERVISOR_USERS_MESSAGE, users: { alice: 'token' } });
+
+    await expect(taken).resolves.toEqual({ alice: 'token' });
+    expect(proc.listenerCount('message')).toBe(0);
+  });
+
+  it('starts without when there is no supervisor, it has none, or it does not answer in time', async () => {
+    await expect(takeUsersFromSupervisor(new EventEmitter() as never)).resolves.toBeUndefined();
+
+    const proc = Object.assign(new EventEmitter(), { send: vi.fn() });
+    const none = takeUsersFromSupervisor(proc as never);
+
+    proc.emit('message', { type: SUPERVISOR_USERS_MESSAGE, users: null });
+
+    await expect(none).resolves.toBeUndefined();
+    await expect(takeUsersFromSupervisor(proc as never, 10)).resolves.toBeUndefined();
+    expect(proc.listenerCount('message')).toBe(0);
+  });
+
+  it('starts without when the channel cannot take the request', async () => {
+    const proc = Object.assign(new EventEmitter(), {
+      send: vi.fn((_message: unknown, callback: (error: Error | null) => void) => callback(new Error('closed'))),
+    });
+
+    await expect(takeUsersFromSupervisor(proc as never)).resolves.toBeUndefined();
+  });
+
+  it("answers the supervisor's requests with the users of now", () => {
+    const proc = Object.assign(new EventEmitter(), { send: vi.fn() });
+    let users: unknown = { alice: 'token' };
+    const stop = answerUsersRequests(() => users, proc as never);
+
+    proc.emit('message', { type: SUPERVISOR_USERS_REQUEST_MESSAGE });
+    users = { bob: 'token' };
+    proc.emit('message', { type: SUPERVISOR_USERS_REQUEST_MESSAGE });
+    proc.emit('message', { type: SUPERVISOR_READY_MESSAGE });
+
+    expect(proc.send.mock.calls).toEqual([
+      [{ type: SUPERVISOR_USERS_MESSAGE, users: { alice: 'token' } }, expect.any(Function)],
+      [{ type: SUPERVISOR_USERS_MESSAGE, users: { bob: 'token' } }, expect.any(Function)],
+    ]);
+
+    stop();
+    proc.emit('message', { type: SUPERVISOR_USERS_REQUEST_MESSAGE });
+
+    expect(proc.send).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -658,7 +926,7 @@ describe('superviseNextServer — switching the MI environment', () => {
     await flush();
 
     // Only the restart's stop so far.
-    expect(servers[0].send).toHaveBeenCalledTimes(1);
+    expect(shutdownsSent(servers[0])).toBe(1);
 
     servers[0].exit(0);
     await flush();

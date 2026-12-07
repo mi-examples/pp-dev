@@ -104,6 +104,12 @@ export interface UserRegistryState {
   renamed: [string, string][];
 }
 
+/** What {@link UserRegistry.handOff} gives: the users of now, and those kept for other contexts. */
+export interface UserRegistryHandoff {
+  current: UserRegistryState;
+  kept: [string, UserRegistryState][];
+}
+
 export class UserRegistry {
   readonly #users = new Map<string, SavedUser>();
 
@@ -191,6 +197,27 @@ export class UserRegistry {
     }
 
     this.#putBack(state);
+  }
+
+  /**
+   * The users and those kept for other contexts, as plain data, for {@link takeOver} in another
+   * process: `pp-dev next` starts a new server process on a restart (PP-4840).
+   */
+  handOff(): UserRegistryHandoff {
+    return { current: this.saveState(), kept: [...this.#kept] };
+  }
+
+  /**
+   * Takes over what {@link handOff} gave, in place of whatever this registry held: in a server process
+   * that has not set up yet, before the setup ties the users to its project and MI instance.
+   */
+  takeOver(handoff: UserRegistryHandoff): void {
+    this.#kept.clear();
+    this.#putBack(handoff.current);
+
+    for (const [context, state] of handoff.kept) {
+      this.#kept.set(context, state);
+    }
   }
 
   /**

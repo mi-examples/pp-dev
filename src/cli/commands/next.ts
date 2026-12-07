@@ -36,13 +36,16 @@ import { loadPPDevEnv } from '../../lib/env.js';
 import { NEXT_IGNORED_FLAGS, resolveNextListenAddress } from '../../lib/cli-options.js';
 import type { CAC } from 'cac';
 import {
+  answerUsersRequests,
   isNextServerProcess,
   reportNextServerReady,
   onUnrequestedEnvSwitchFailure,
   requestEnvSwitchFromSupervisor,
   superviseNextServer,
+  takeUsersFromSupervisor,
 } from '../next-supervisor.js';
 import { setEnvSwitchHandler } from '../../lib/env-switch.js';
+import { handOffUsers, takeOverUsers, type UsersHandoff } from '../../lib/user-store.js';
 import {
   type NextCommandCLIOptions,
   type NextBundlerChoice,
@@ -677,8 +680,9 @@ export function registerNextCommand(cli: CAC): void {
             // The supervisor starts the config watcher once the first server is up.
             reportNextServerReady();
             // A switch from the dev panel (PP-4840 phase 4) is the supervisor's to do: it starts a
-            // server process in the chosen environment, and this one ends.
-            setEnvSwitchHandler(requestEnvSwitchFromSupervisor);
+            // server process in the chosen environment, and this one ends. The users and the login on
+            // localhost go to that process through the supervisor, with their MI instance.
+            setEnvSwitchHandler(requestEnvSwitchFromSupervisor, { keepsUsers: true });
             // One a server process before this one asked, refused once a restart had stopped it.
             onUnrequestedEnvSwitchFailure(({ name, error }) => clientService?.reportEnvSwitchFailure(name, error));
           }
@@ -730,6 +734,26 @@ export function registerNextCommand(cli: CAC): void {
           await closeNextApp();
         },
       });
+
+      // The users added in the dev panel and the login on localhost of the server process before this
+      // one (a restart on a config change or a switch of the MI environment, PP-4840), taken over before
+      // the proxy binds the login and the setup ties the users to this server's MI instance: those of
+      // another instance are kept for it, and this one's come back. Handed to the next one on request.
+      const handedOver = await takeUsersFromSupervisor();
+
+      if (handedOver) {
+        try {
+          takeOverUsers(handedOver as UsersHandoff);
+        } catch (error) {
+          logger.warn(
+            colors.yellow(
+              `⚠️  The users of the dev server before could not be taken over: ${(error as Error).message}`,
+            ),
+          );
+        }
+      }
+
+      answerUsersRequests(handOffUsers);
 
       // Start the server
       await startNextServer();

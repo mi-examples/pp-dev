@@ -13,6 +13,7 @@
  */
 import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocket } from 'ws';
@@ -371,4 +372,134 @@ describe('switching the MI environment from the dev panel', { timeout: 180_000 }
       });
     });
   }
+});
+
+/**
+ * PP-4840: `pp-dev next` starts a new server process on every restart, and the users added in the dev
+ * panel lived in the old one: a config change or a switch of the MI environment lost them all, the
+ * default user and renamed hosts with them. The supervisor now hands them from one server process to
+ * the next, and they stay with their MI instance as under `pp-dev`.
+ */
+describe('pp-dev next: the users across a restart of its server process', { timeout: 300_000 }, () => {
+  const fixture: Fixture = { ...fixtures.find((each) => each.serverProcess)!, port: 3119, args: ['--port', '3119'] };
+  const api = `http://localhost:${fixture.port}/@api/users`;
+  let mockMi: MockMiServer;
+  let otherMiUrl: string;
+  let config: ReturnType<typeof configWithEnvironments>;
+  let server: DevServerProcess;
+
+  const users = async () => {
+    const response = await fetch(api, { signal: AbortSignal.timeout(10_000) });
+
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as { users: { name: string }[]; defaultUser: string | null };
+
+    return { names: body.users.map((user) => user.name).sort(), defaultUser: body.defaultUser };
+  };
+
+  const call = async (method: string, url: string, data: unknown, status: number) => {
+    const response = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    expect(response.status, `${method} ${url}: ${await response.clone().text()}`).toBe(status);
+  };
+
+  /** A page load on a user's host, as a tab on `<name>.localhost` makes it: the status and where it goes. */
+  const openUserHost = (name: string) =>
+    new Promise<{ status: number; location?: string }>((resolve, reject) => {
+      const request = http.get(
+        {
+          host: 'localhost',
+          port: fixture.port,
+          path: '/',
+          agent: false,
+          headers: { host: `${name}.localhost:${fixture.port}`, accept: 'text/html', 'sec-fetch-mode': 'navigate' },
+        },
+        (res) => {
+          res.resume();
+          resolve({ status: res.statusCode ?? 0, location: res.headers.location });
+        },
+      );
+
+      request.setTimeout(30_000, () => request.destroy(new Error(`GET / on ${name}.localhost timed out`)));
+      request.on('error', reject);
+    });
+
+  /** Switches as the panel does, and waits for the new server process to answer in `name`. */
+  const switchTo = async (name: string) => {
+    const told = await askToSwitch(fixture, name, ['env:switching', 'env:switch:failed']);
+
+    expect(told).toMatchObject({ event: 'env:switching', data: { name } });
+
+    return waitForEnvironment(fixture.port, name);
+  };
+
+  beforeAll(async () => {
+    mockMi = await startMockMiServer({ mode: 'replay', cassetteName: 'startup' });
+    otherMiUrl = mockMi.url.replace('localhost', '127.0.0.1');
+    config = configWithEnvironments(path.join(fixture.dir, 'pp-dev.config.ts'), mockMi.url, otherMiUrl);
+    server = startDevServer('npm', ['run', 'dev', '--', ...fixture.args], {
+      cwd: fixture.dir,
+      shell: true,
+      echo: true,
+      // The original user's API token, in each MI environment: users are added through it.
+      env: { MI_ACCESS_TOKEN: 'e2e-own-token', MI_ACCESS_TOKEN_OTHER: 'e2e-own-other-token' },
+    });
+    await server.waitForLine(/Config file watcher started/i, 90_000);
+  }, 120_000);
+
+  afterAll(async () => {
+    server?.kill();
+    config?.restore();
+    await mockMi?.close();
+  });
+
+  it('says in the switch confirm that the users stay with their MI instance', async () => {
+    expect((await environment(fixture.port)).switchKeepsUsers).toBe(true);
+  });
+
+  it('keeps the users, the default user and renamed hosts across a restart on a config change', async () => {
+    await call('POST', api, { name: 'alice', token: 'e2e-alice-token' }, 201);
+    await call('POST', api, { name: 'bob', token: 'e2e-bob-token' }, 201);
+    await call('PUT', `${api}/default`, { name: 'alice' }, 200);
+    await call('PATCH', `${api}/bob`, { name: 'robert' }, 200);
+
+    const startsBefore = countLines(server, RUNNING);
+
+    config.touch();
+    await waitForLines(server, RUNNING, startsBefore + 1, 90_000);
+    await waitForEnvironment(fixture.port, 'default');
+
+    expect(await users()).toEqual({ names: ['alice', 'robert'], defaultUser: 'alice' });
+    expect(await openUserHost('bob')).toMatchObject({
+      status: 302,
+      location: expect.stringContaining(`//robert.localhost:${fixture.port}/`),
+    });
+  });
+
+  it('keeps them with their MI instance across a switch to another one and back', async () => {
+    await switchTo('other');
+    await waitForBackendUrl(server, otherMiUrl);
+
+    expect(await users()).toEqual({ names: [], defaultUser: null });
+    expect((await openUserHost('alice')).status).toBe(404);
+
+    await call('POST', api, { name: 'target', token: 'e2e-target-token' }, 201);
+    await switchTo('default');
+    await waitForBackendUrl(server, mockMi.url);
+
+    expect(await users()).toEqual({ names: ['alice', 'robert'], defaultUser: 'alice' });
+    expect((await openUserHost('target')).status).toBe(404);
+    expect((await openUserHost('bob')).status).toBe(302);
+
+    await switchTo('other');
+    await waitForBackendUrl(server, otherMiUrl);
+
+    expect(await users()).toEqual({ names: ['target'], defaultUser: null });
+  });
 });

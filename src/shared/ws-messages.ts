@@ -54,7 +54,7 @@ export interface EnvironmentResponse {
   canSwitch?: boolean;
   /**
    * Whether a switch keeps the users added in the panel and the login on localhost with their MI
-   * instance (`pp-dev`), back once it is switched back to; `pp-dev next` starts a server without them.
+   * instance, back once it is switched back to (`pp-dev` and `pp-dev next` do).
    */
   switchKeepsUsers?: boolean;
   /**
