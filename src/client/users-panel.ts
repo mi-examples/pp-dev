@@ -154,6 +154,13 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
   let $popover: HTMLDivElement | null = null;
   let refreshTimer: number | undefined;
   let defaultTimer: number | undefined;
+  // The default-user picks, in order: a PUT waits for the one before it, and only the latest pick's
+  // answer reloads (a slow PUT's answer reloaded the page under a later pick, whose PUT never went).
+  let defaultPick = 0;
+  let defaultPuts: Promise<unknown> = Promise.resolve();
+  // Who the main host's page was rendered as: its default user when the panel loaded. A default
+  // changed in another tab left the page rendered as the old one, its new requests going as the new.
+  let renderedAs: string | null | undefined;
   let addKind: PublicUser['kind'] = 'token';
   let data: UsersResponse | null = null;
   // What the list shows now, so a refresh with the same data leaves it (and the focus) alone.
@@ -498,17 +505,21 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
           return;
         }
 
+        // Asked before × is disabled: a disabled button loses the focus at once, and the confirm
+        // keeps what has the focus as it opens, to give the focus back.
+        const asked = hooks?.confirmModal
+          ? hooks.confirmModal({
+              title: 'Remove user',
+              content: `Remove ${name}? Its tabs (${name}${USER_HOST_SUFFIX}) stop working as it.`,
+              confirmText: `Remove ${name}`,
+              cancelText: 'Cancel',
+            })
+          : Promise.resolve(true);
+
         $remove.disabled = true;
 
         try {
-          const confirmed = hooks?.confirmModal
-            ? await hooks.confirmModal({
-                title: 'Remove user',
-                content: `Remove ${name}? Its tabs (${name}${USER_HOST_SUFFIX}) stop working as it.`,
-                confirmText: `Remove ${name}`,
-                cancelText: 'Cancel',
-              })
-            : true;
+          const confirmed = await asked;
 
           if (confirmed && (await request('DELETE', `${USERS_API}/${encodeURIComponent(name)}`))) {
             // localhost worked as the user removed, and works as you now.
@@ -530,21 +541,30 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
       $radio.addEventListener('change', () => {
         const name = $radio.value || null;
 
+        const pick = ++defaultPick;
+
         // The last of quick picks only (arrow keys): each sent its PUT, and each would reload.
         window.clearTimeout(defaultTimer);
-        defaultTimer = window.setTimeout(async () => {
-          const response = await request('PUT', `${USERS_API}/default`, { name });
+        defaultTimer = window.setTimeout(() => {
+          defaultPuts = defaultPuts.then(async () => {
+            const response = await request('PUT', `${USERS_API}/default`, { name });
 
-          // The page was rendered as the user before, and only its new requests went as the new one.
-          if (response && isMainHost()) {
-            reloadPage();
+            // Picked again while this PUT ran: the later pick's PUT, sent after this one, decides.
+            if (pick !== defaultPick) {
+              return;
+            }
 
-            return;
-          }
+            // The page was rendered as the user before, and only its new requests went as the new one.
+            if (response && isMainHost()) {
+              reloadPage();
 
-          // Redrawn even if refused: the radio the click checked must go back.
-          renderedData = '';
-          await refresh();
+              return;
+            }
+
+            // Redrawn even if refused: the radio the click checked must go back.
+            renderedData = '';
+            await refresh();
+          });
         }, DEFAULT_SWITCH_DELAY);
       });
     });
@@ -595,6 +615,21 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
       }
 
       data = loaded;
+
+      // The default changed in another tab (a user's tab included): the main host's page goes on
+      // as the new one, as it does when it changes the default itself.
+      if (isMainHost()) {
+        const defaultUser = loaded.defaultUser ?? null;
+
+        if (renderedAs === undefined) {
+          renderedAs = defaultUser;
+        } else if (defaultUser !== renderedAs) {
+          reloadPage();
+
+          return;
+        }
+      }
+
       markTab();
       renderList();
       renderAvailability();
@@ -750,6 +785,13 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
   // Loaded with the panel, so the popover opens with its list.
   refresh();
+
+  // Back to the main host's tab: the default may have changed in another tab meanwhile.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isMainHost()) {
+      void refresh();
+    }
+  });
 
   $btn.addEventListener('click', (ev) => {
     ev.preventDefault();
