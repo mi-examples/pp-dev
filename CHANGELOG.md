@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.6.1](https://github.com/mi-examples/pp-dev/compare/v1.6.0...v1.6.1) (2026-12-07)
+
+### Bug fixes
+
+- Under `pp-dev next`, users added in the dev panel, the default user, renamed hosts and your login on localhost now survive server restarts after a config change or an MI environment switch. A restart also continues if the server exits while handing them over.
+- Under `pp-dev next`, an open tab's HMR connection no longer hangs after a restart, so Sync no longer says "No connection" until the tab is reloaded.
+- Under `pp-dev`, switching to an environment with another MI URL keeps saved users and your localhost login with their MI instance and brings them back when you switch back. The switch confirmation now says what happens to them.
+- Removing a user now asks for confirmation, and a double click on × no longer sends two removals or shows a "There is no user named …" error.
+- localhost now reloads when its default user is removed or changed, including from another tab. Quick successive default picks are applied in order, and only the latest one reloads the page.
+- The variables editor now asks before a save overwrites a change made since the load. Saves, discards and edits made during a load now stay on the right version.
+- The variables editor shows its tabs when an option or column list contains a null, and the Schema and Values tabs are announced as tabs to screen readers.
+- A static select column in a variables list now shows the item's stored value, and offers an empty choice instead of falsely showing the first option.
+- Discarding edits on a tab switch in the variables editor now actually throws them away.
+- The request inspector's URL and method filters now search every captured request, not only the latest 500.
+- The request inspector keeps the selected user and request when a URL filter matches none of that user's requests.
+- In the request inspector, rows can be focused and picked with Enter or Space, the filters have accessible names, and the list no longer redraws when nothing new arrived.
+- The MI environment list now opens in the panel's theme, so options are readable in dark mode in Firefox and Chromium.
+- The settings and users popovers now stay within short windows and scroll, so all their controls can be reached.
+- Turning on auto-hide no longer slides away an open popover. A click on the drag handle no longer moves the panel, and a drag snaps by the panel's centre.
+- The panel can be minimized and restored with the keyboard, and the controls of a minimized panel are taken out of the tab order.
+- Popovers and the confirm modal now move the keyboard focus inside, keep it there, and give it back to their button on Escape or close. Escape in the Users edit form closes only the form.
+- Panel buttons now have accessible labels and states, including the Sync button's unavailable state, and show a visible keyboard focus outline.
+- Icons inside panel buttons now take their button's colour.
+
+### Other changes
+
+- Updated `http-proxy-middleware` to 4.2.2 to fix a security advisory.
+
 ## [1.6.0](https://github.com/mi-examples/pp-dev/compare/v1.5.1...v1.6.0) (2026-12-01)
 
 ### Features
