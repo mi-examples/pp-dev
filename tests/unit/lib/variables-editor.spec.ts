@@ -339,6 +339,24 @@ describe('registerVariablesEditorRoutes', () => {
         expect(res.body.version).toBe(await versionOf(saved));
       });
 
+      // Read back, the version was that of a change made right after the write (another tab, by
+      // hand), and the editor's next save, made on what it wrote, went over that change unasked.
+      it('answers with the version of what it wrote, not of a change made right after', async () => {
+        const { save, saveTemplateVariablesFile } = setupWithFile(loaded);
+        const written = saveTemplateVariablesFile.getMockImplementation()!;
+
+        saveTemplateVariablesFile.mockImplementation(async (buffer: Buffer) => {
+          await written(buffer);
+          // Someone else's save lands before this one reads the file back.
+          await written(Buffer.from(changed));
+        });
+
+        const res = await save({ raw: saved, baseVersion: await versionOf(loaded) });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.version).toBe(await versionOf(saved));
+      });
+
       it('takes a missing file as a version of its own', async () => {
         const { save } = setupWithFile(changed);
 
