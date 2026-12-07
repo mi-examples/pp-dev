@@ -89,10 +89,33 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
     userSelect.value = current === ORIGINAL_USER || names.includes(current) ? current : '';
   };
 
+  // What the list shows: a poll that brings nothing new leaves it, and the row with the focus, alone.
+  let renderedList = '';
+
   const renderList = () => {
+    const html = renderListHtml(filteredRequests, selectedId);
+
+    if (html === renderedList) {
+      return;
+    }
+
+    renderedList = html;
+
     const atBottom = listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 16;
 
-    listEl.innerHTML = renderListHtml(filteredRequests, selectedId);
+    // The row with the keyboard focus keeps it through a redraw (the list is polled).
+    const focusedId =
+      document.activeElement instanceof HTMLElement && listEl.contains(document.activeElement)
+        ? document.activeElement.dataset.id
+        : undefined;
+
+    listEl.innerHTML = html;
+
+    if (focusedId !== undefined) {
+      Array.from(listEl.querySelectorAll<HTMLElement>('.req-item'))
+        .find((el) => el.dataset.id === focusedId)
+        ?.focus({ preventScroll: true });
+    }
 
     if (atBottom && filteredRequests.length) {
       listEl.scrollTop = listEl.scrollHeight;
@@ -151,7 +174,13 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
 
       allRequests = data.requests || [];
       updateStats(data);
-      updateUserOptions();
+
+      // The users come from the unfiltered list: a URL only another user requested left the user
+      // picked out of a filtered one, which then cleared the pick and listed that other user.
+      if (!query) {
+        updateUserOptions();
+      }
+
       applyFilter();
 
       // Not listed because filtered out: still kept, so still shown.
@@ -365,6 +394,18 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
 
   document.addEventListener('click', onClick);
 
+  // A row is picked with Enter or Space too.
+  const onListKey = (event: KeyboardEvent) => {
+    const item = event.target instanceof HTMLElement && event.target.matches('.req-item') ? event.target : null;
+
+    if (item?.dataset.id && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      void selectRequest(item.dataset.id);
+    }
+  };
+
+  listEl.addEventListener('keydown', onListKey);
+
   const onFilter = () => {
     applyFilter();
     void fetchList();
@@ -381,6 +422,7 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   return () => {
     clearInterval(poll);
     document.removeEventListener('click', onClick);
+    listEl.removeEventListener('keydown', onListKey);
     filterBar.removeEventListener('input', onFilter);
     filterBar.removeEventListener('change', onFilter);
   };

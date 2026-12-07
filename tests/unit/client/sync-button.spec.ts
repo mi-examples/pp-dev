@@ -112,6 +112,7 @@ describe('initSyncButton', () => {
     expect($button.disabled).toBe(true);
     expect($button.classList.contains('disabled')).toBe(true);
     expect($button.title).toBe('Sync is unavailable on this instance');
+    expect($button.getAttribute('aria-label')).toBe('Sync is unavailable on this instance');
 
     $button.click();
 

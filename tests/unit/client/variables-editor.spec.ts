@@ -83,6 +83,49 @@ function drag(el: Element, type: string, relatedTarget: Element | null = null) {
 const banner = () => document.querySelector('#content > .banner')?.textContent ?? '';
 
 describe('Variables Editor page', () => {
+  // The Schema and Values tabs were two plain buttons to screen readers, with nothing saying which
+  // one was open.
+  it('marks the Schema and Values tabs as tabs, the open one selected, moved between with the arrows', async () => {
+    const dom = openEditorPage(`http://localhost${VARIABLES_EDITOR_PATH}?tab=values`);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ schema: null, live: [], combined: [] }) })),
+    );
+
+    // A failed expectation must still stop the page: its listeners would act in the next tests.
+    try {
+      dom.start();
+      await flush();
+
+      const $schema = find('#tab-schema');
+      const $values = find('#tab-values');
+
+      expect(find('.tabs').getAttribute('role')).toBe('tablist');
+      expect([$schema.getAttribute('role'), $schema.getAttribute('aria-selected'), $schema.tabIndex]).toEqual([
+        'tab',
+        'false',
+        -1,
+      ]);
+      expect([$values.getAttribute('aria-selected'), $values.tabIndex]).toEqual(['true', 0]);
+      expect(find('#content').getAttribute('role')).toBe('tabpanel');
+      expect(find('#content').getAttribute('aria-labelledby')).toBe('tab-values');
+
+      $values.focus();
+      $values.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe($schema);
+
+      click($schema);
+      await flush();
+
+      expect($schema.getAttribute('aria-selected')).toBe('true');
+      expect($values.getAttribute('aria-selected')).toBe('false');
+      expect(find('#content').getAttribute('aria-labelledby')).toBe('tab-schema');
+    } finally {
+      dom.close();
+    }
+  });
+
   it('keeps the newest values response when overlapping loads resolve out of order', async () => {
     const dom = openEditorPage(`http://localhost${VARIABLES_EDITOR_PATH}?tab=values`);
     const pending: Array<(response: { ok: boolean; json: () => Promise<unknown> }) => void> = [];
@@ -910,6 +953,110 @@ describe('Variables Editor page', () => {
         expect(banner()).toContain('Values saved.');
 
         dom.close();
+      });
+
+      // A refresh finishing while the diff was open brought a newer version, which the save then sent
+      // with the values made on the older one: a change in MI was saved over without asking.
+      it('sends the version its diff was made on, also after a refresh finishes under it', async () => {
+        let answerRefresh: (response: FetchResponse) => void = () => {};
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockImplementationOnce(() => new Promise<FetchResponse>((resolve) => (answerRefresh = resolve)))
+          .mockResolvedValueOnce(saved('v3'))
+          .mockResolvedValue(versioned(valuesResponse, 'v3'));
+        const { dom } = await openEditor('values', fetch);
+
+        // A failed expectation must still stop the page: its listeners would act in the next tests.
+        try {
+          click('[data-action="refresh"]');
+          enter('#content .ve-values-detail input', 'edited');
+          click('#save-btn');
+          answerRefresh(versioned(valuesResponse, 'v2'));
+          await flush();
+          click('.ve-modal-ok');
+          await flush();
+
+          expect(puts(fetch)).toEqual([{ tags, baseVersion: 'v1' }]);
+        } finally {
+          dom.close();
+        }
+      });
+
+      // A load that finished after the typing began kept the edits but took the newer version: the
+      // save, made on the older values, went over the change that load brought without asking.
+      it('keeps edits made during a load on the version they were made on', async () => {
+        let answerRefresh: (response: FetchResponse) => void = () => {};
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(versioned(valuesResponse, 'v1'))
+          .mockImplementationOnce(() => new Promise<FetchResponse>((resolve) => (answerRefresh = resolve)))
+          .mockResolvedValueOnce(conflict('v2'));
+        const { dom, confirmSave } = await openEditor('values', fetch);
+
+        // A failed expectation must still stop the page: its listeners would act in the next tests.
+        try {
+          click('[data-action="refresh"]');
+          enter('#content .ve-values-detail input', 'edited');
+          answerRefresh(versioned(valuesResponse, 'v2'));
+          await flush();
+          await confirmSave();
+
+          expect(puts(fetch)).toEqual([{ tags, baseVersion: 'v1' }]);
+          expect(find('.ve-modal-ok').textContent).toBe('Save over it');
+        } finally {
+          dom.close();
+        }
+      });
+
+      // Edits kept through a load stay on the older version; a discard put back the rows that load
+      // brought but kept that version, and the next save asked about a change that was not there.
+      it('saves on the version of the rows a discard put back', async () => {
+        let valuesLoads = 0;
+        let answerRefresh: (response: FetchResponse) => void = () => {};
+        const fetch = vi.fn((url: string, init?: RequestInit) => {
+          if (init?.method === 'PUT') {
+            return Promise.resolve(saved('v3'));
+          }
+
+          if (url.includes('/schema')) {
+            return Promise.resolve(schemaResponse);
+          }
+
+          valuesLoads += 1;
+
+          if (valuesLoads === 1) {
+            return Promise.resolve(versioned(valuesResponse, 'v1'));
+          }
+
+          if (valuesLoads === 2) {
+            return new Promise<FetchResponse>((resolve) => (answerRefresh = resolve));
+          }
+
+          // The reload after switching back never comes in time.
+          return new Promise<FetchResponse>(() => {});
+        });
+        const { dom, confirmSave } = await openEditor('values', fetch);
+
+        // A failed expectation must still stop the page: its listeners would act in the next tests.
+        try {
+          click('[data-action="refresh"]');
+          enter('#content .ve-values-detail input', 'kept');
+          answerRefresh(versioned(valuesResponse, 'v2'));
+          await flush();
+
+          // Discarded on the way to the Schema tab, then back to Values.
+          click('#tab-schema');
+          click('.ve-modal-ok');
+          await flush();
+          click('#tab-values');
+          enter('#content .ve-values-detail input', 'edited');
+          await confirmSave();
+
+          expect(puts(fetch)).toEqual([{ tags, baseVersion: 'v2' }]);
+        } finally {
+          dom.close();
+        }
       });
 
       it('keeps the edits unsaved when saving over the change is declined', async () => {

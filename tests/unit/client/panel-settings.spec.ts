@@ -123,3 +123,46 @@ describe('initPanelSettings — "Open request inspector" button (always present)
     expect($panel.querySelector('.pp-dev-info__settings')).toBeNull();
   });
 });
+
+// The settings button said nothing of its popover, and the focus stayed behind it and was not given back.
+describe('initPanelSettings — with the keyboard', () => {
+  it('says it opens a popover, takes the focus into it and gives it back on Escape', () => {
+    const $panel = makePanel('false');
+    const $btn = $panel.querySelector<HTMLButtonElement>('.pp-dev-info__settings-btn')!;
+
+    initPanelSettings($panel, createPanelStateController($panel));
+
+    expect($btn.getAttribute('aria-haspopup')).toBe('dialog');
+    expect($btn.getAttribute('aria-expanded')).toBe('false');
+
+    $btn.click();
+
+    const $popover = $panel.querySelector<HTMLElement>('.pp-dev-info__settings')!;
+
+    expect($btn.getAttribute('aria-expanded')).toBe('true');
+    expect($popover.getAttribute('role')).toBe('dialog');
+    expect($popover.getAttribute('aria-label')).toBe('Panel settings');
+    expect(document.activeElement).toBe($popover.querySelector('.pp-dev-info__corner-btn'));
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    expect($panel.querySelector('.pp-dev-info__settings')).toBeNull();
+    expect($btn.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe($btn);
+  });
+
+  it('leaves the focus where a click outside put it', () => {
+    const $panel = makePanel('false');
+    const $btn = $panel.querySelector<HTMLButtonElement>('.pp-dev-info__settings-btn')!;
+    const $outside = document.createElement('button');
+
+    document.body.appendChild($outside);
+    initPanelSettings($panel, createPanelStateController($panel));
+    $btn.click();
+    $outside.focus();
+    $outside.click();
+
+    expect($panel.querySelector('.pp-dev-info__settings')).toBeNull();
+    expect(document.activeElement).toBe($outside);
+  });
+});

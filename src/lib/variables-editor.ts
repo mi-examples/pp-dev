@@ -299,16 +299,10 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
       return;
     }
 
-    // What the file holds now, as read back: the next save is made on it.
-    let version: string | undefined;
-
-    try {
-      version = schemaVersion(await readSchemaFile(distService));
-    } catch {
-      // The next save goes unchecked; the save itself stands.
-    }
-
-    res.json({ ok: true, warnings, ...(version !== undefined ? { version } : {}) });
+    // The version of what this save wrote, which the editor takes as its baseline. Read back, it was
+    // the version of a change made right after (in another tab, by hand), which the editor's next
+    // save then went over without asking.
+    res.json({ ok: true, warnings, version: hash(raw) });
   });
 
   // ── API: read live values (+ schema, + the combined "what to show" view) ───
