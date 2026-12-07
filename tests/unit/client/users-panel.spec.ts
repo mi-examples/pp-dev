@@ -408,6 +408,33 @@ describe('initUsersPanel', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  // A refresh while a pick's PUT was on its way saw the default it had already applied and reloaded,
+  // before a later pick's PUT went.
+  it('leaves the reload to the pick on its way, not to a refresh that sees it applied', async () => {
+    const reload = vi.fn();
+    const $panel = await openPopover({ reload });
+    const $you = $panel.querySelector<HTMLInputElement>('.pp-dev-info__users-default[value=""]')!;
+    let answerPut: (response: Response) => void = () => {};
+
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
+      init?.method === 'PUT'
+        ? new Promise<Response>((resolve) => (answerPut = resolve))
+        : Promise.resolve(json(200, { ...usersResponse, defaultUser: null })),
+    );
+    $you.checked = true;
+    $you.dispatchEvent(new Event('change'));
+    await afterDefaultSwitch();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+
+    expect(reload).not.toHaveBeenCalled();
+
+    answerPut(json(200, { defaultUser: null }));
+    await flush();
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   // A disabled button loses the focus at once: asked after × was disabled, the confirm had nothing to
   // give the focus back to.
   it('asks before disabling ×, so the confirm can give the focus back to it', async () => {

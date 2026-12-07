@@ -157,6 +157,8 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
   // The default-user picks, in order: a PUT waits for the one before it, and only the latest pick's
   // answer reloads (a slow PUT's answer reloaded the page under a later pick, whose PUT never went).
   let defaultPick = 0;
+  // The last pick whose PUT has been answered: a pick after it is still on its way.
+  let settledPick = 0;
   let defaultPuts: Promise<unknown> = Promise.resolve();
   // Who the main host's page was rendered as: its default user when the panel loaded. A default
   // changed in another tab left the page rendered as the old one, its new requests going as the new.
@@ -554,6 +556,8 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
               return;
             }
 
+            settledPick = pick;
+
             // The page was rendered as the user before, and only its new requests went as the new one.
             if (response && isMainHost()) {
               reloadPage();
@@ -623,7 +627,9 @@ export function initUsersPanel($panel: HTMLElement, hooks?: UsersPanelHooks): vo
 
         if (renderedAs === undefined) {
           renderedAs = defaultUser;
-        } else if (defaultUser !== renderedAs) {
+        } else if (defaultUser !== renderedAs && settledPick === defaultPick) {
+          // Not while a pick of this tab is on its way: an earlier pick's PUT, already applied, showed
+          // here, and the reload lost the later pick. The latest pick's answer reloads.
           reloadPage();
 
           return;
