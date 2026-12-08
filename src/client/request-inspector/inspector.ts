@@ -76,9 +76,17 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
   };
 
   // The user filter only shows up once a request was sent as a saved user.
-  const updateUserOptions = () => {
-    const names = Array.from(new Set(allRequests.map((r) => r.user).filter((u): u is string => Boolean(u)))).sort();
+  // The users the filter offers: those of the latest requests listed unfiltered, and those a URL or
+  // method search found among older ones, until the next unfiltered list.
+  let userNames: string[] = [];
+
+  /** `keep`: a filtered list, which adds the users it found and drops none (not the one picked either). */
+  const updateUserOptions = (keep: boolean) => {
+    const found = allRequests.map((r) => r.user).filter((u): u is string => Boolean(u));
+    const names = Array.from(new Set([...(keep ? userNames : []), ...found])).sort();
     const current = userSelect.value;
+
+    userNames = names;
 
     userSelect.style.display = names.length ? '' : 'none';
     userSelect.replaceChildren(
@@ -175,16 +183,15 @@ export function startInspector({ pollIntervalMs = 2000 }: InspectorOptions = {})
       allRequests = data.requests || [];
       updateStats(data);
 
-      // The users come from the unfiltered list: a URL only another user requested left the user
-      // picked out of a filtered one, which then cleared the pick and listed that other user.
-      if (!query) {
-        updateUserOptions();
-      }
+      // A filtered list only adds users: one of an older request it found can be picked, and a URL only
+      // another user requested no longer leaves the user picked out, which cleared the pick.
+      updateUserOptions(Boolean(query));
 
       applyFilter();
 
-      // Not listed because filtered out: still kept, so still shown.
-      if (selectedId && !query && !allRequests.find((r) => r.id === selectedId)) {
+      // Not listed because filtered out, or older than the latest the server lists unfiltered (one a
+      // search found): still kept, so still shown. Gone only when the list holds every request kept.
+      if (selectedId && !query && data.total <= allRequests.length && !allRequests.find((r) => r.id === selectedId)) {
         selectedId = null;
         showDetailEmpty();
       }
