@@ -39,10 +39,10 @@
       <div class="split">
         <div class="pane-list">
           <div class="filter-bar" id="filter-bar">
-            <input class="filter-input" id="search-input" placeholder="Filter by URL…" />
+            <input class="filter-input" id="search-input" placeholder="Filter by URL…" aria-label="Filter by URL" />
             <div class="filter-selects">
-              <select class="filter-select" id="method-select">
-                <option value="">All</option>
+              <select class="filter-select" id="method-select" aria-label="Method">
+                <option value="">All methods</option>
                 <option>GET</option>
                 <option>POST</option>
                 <option>PUT</option>
@@ -50,15 +50,15 @@
                 <option>DELETE</option>
                 <option>HEAD</option>
               </select>
-              <select class="filter-select" id="status-select">
-                <option value="">All</option>
+              <select class="filter-select" id="status-select" aria-label="Status">
+                <option value="">All statuses</option>
                 <option value="2">2xx</option>
                 <option value="3">3xx</option>
                 <option value="4">4xx</option>
                 <option value="5">5xx</option>
               </select>
-              <select class="filter-select" id="source-select">
-                <option value="">All</option>
+              <select class="filter-select" id="source-select" aria-label="Source">
+                <option value="">All sources</option>
                 <option value="local">Local</option>
                 <option value="proxy">Proxy</option>
                 <option value="proxy-cache">Cached</option>
@@ -67,6 +67,7 @@
                 class="filter-select"
                 id="user-select"
                 title="The user whose tab made the request"
+                aria-label="User"
                 style="display: none"
               >
                 <option value="">All users</option>

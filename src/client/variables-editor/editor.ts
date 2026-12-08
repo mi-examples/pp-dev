@@ -5,6 +5,7 @@
 import { applyTheme, getStoredTheme, setTheme, type ThemeChoice } from '../theme.js';
 import { errorMessage, escapeHtml } from './html.js';
 import { PROTECTED_ENVIRONMENT_CODE } from '../../shared/mi-environments.js';
+import { CHANGED_SINCE_LOAD_CODE } from '../../shared/save-conflict.js';
 import {
   importErrorHtml,
   importPickerBodyHtml,
@@ -40,6 +41,7 @@ import type {
   LocalValuesResponse,
   PagesResponse,
   SchemaChoiceField,
+  SchemaDocument,
   SchemaSaveResponse,
   SchemaState,
   SchemaTag,
@@ -60,6 +62,9 @@ import {
 } from './values-tab.js';
 
 type Tab = 'schema' | 'values';
+
+const TABS: Tab[] = ['schema', 'values'];
+
 type BannerType = 'error' | 'success' | 'warning';
 /** A control whose `value` the editor reads. */
 type FieldElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -158,6 +163,8 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   let schemaState: SchemaState | null = null;
   let valuesState: ValuesState | null = null;
   let schemaRows: SchemaTag[] = []; // working copy of tags, edited in place
+  /** The schema as last loaded, untouched by edits (`schemaState` takes raw-mode edits): what "Discard" puts back. */
+  let loadedSchema: { state: SchemaState; rows: SchemaTag[]; rawMode: boolean } | null = null;
   const invalidAdditionalOptionsRows = new WeakSet<SchemaTag>();
   let valueRows: ValueRow[] = []; // working copy of {name, value}
   /** The MI environment `valueRows` were loaded in (PP-4840): sent with a save. */
@@ -175,6 +182,9 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   let banner: { type: BannerType; html: string } | null = null;
   // Last-known saved JSON for each tab — used to build the post-save GitHub-style diff.
   const jsonBaseline = { schema: '', values: '' };
+  // The versions the baselines are of, sent with a save: the server asks before saving over a change
+  // made since (the file by hand or in another tab, the values in MI). Kept with the baselines.
+  const baseVersions: { schema?: string; values?: string } = {};
 
   // Background-refresh bookkeeping, one pair of (loading flag, sequence counter) per tab: a
   // stale response (superseded by a newer load for the SAME tab before it resolved) is dropped
@@ -271,6 +281,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       if (!edited) {
         schemaState = null;
         schemaRows = [];
+        loadedSchema = null;
       }
 
       showBanner(
@@ -288,6 +299,11 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     const edited = editSeq !== editSeqAtStart;
 
     schemaState = data;
+    loadedSchema = {
+      state: structuredClone(data),
+      rows: freshRows.map((t) => Object.assign({}, t)),
+      rawMode: freshRawMode,
+    };
 
     if (!edited) {
       schemaRows = freshRows;
@@ -297,6 +313,12 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // In raw mode the file's text, not the textarea's (which may hold edits): the diff shown
     // before a save compares with it.
     jsonBaseline.schema = freshRawMode ? data.raw || '' : schemaJsonOf(data, freshRows);
+
+    // The version goes with the rows on screen: kept edits were made on the older one, and with the
+    // newer one their save went over the change this load brought without asking.
+    if (!edited) {
+      baseVersions.schema = data.version;
+    }
 
     return !edited;
   }
@@ -369,6 +391,11 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }
 
     jsonBaseline.values = snapshotValuesJson(freshRows);
+
+    // As for the schema: kept edits stay on the version they were made on.
+    if (!edited) {
+      baseVersions.values = data.version;
+    }
 
     return !edited;
   }
@@ -490,6 +517,22 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }, AUTO_LOAD_DEBOUNCE_MS);
   }
 
+  // The Schema and Values tabs to screen readers and the keyboard: the active one is selected and in
+  // the tab order, the arrow keys move between them (Enter or Space switches, as it may ask first).
+  function showActiveTab(tab: Tab) {
+    for (const name of TABS) {
+      const $tab = byId(`tab-${name}`)!;
+      const active = name === tab;
+
+      $tab.classList.toggle('active', active);
+      $tab.setAttribute('aria-selected', String(active));
+      $tab.tabIndex = active ? 0 : -1;
+    }
+
+    byId('content')!.setAttribute('role', 'tabpanel');
+    byId('content')!.setAttribute('aria-labelledby', `tab-${tab}`);
+  }
+
   function doSwitchTab(tab: Tab) {
     activeTab = tab;
     setDirty(false);
@@ -503,8 +546,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
 
     setUrlState(tab, valuesRawMode);
 
-    byId('tab-schema')!.classList.toggle('active', tab === 'schema');
-    byId('tab-values')!.classList.toggle('active', tab === 'values');
+    showActiveTab(tab);
 
     // Paint immediately with whatever's already cached for this tab (or a skeleton, if it's
     // never been loaded) instead of leaving the previous tab's content on screen until the
@@ -513,9 +555,38 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     scheduleAutoLoad(tab);
   }
 
+  /**
+   * Puts a tab back as it was last loaded or saved. "Discard" on a tab switch only cleared the
+   * dirty flag: the edited rows showed again on the way back, and went out with the next Save
+   * when the reload didn't replace them (an edit meanwhile, a failed load).
+   */
+  function discardEdits(tab: Tab) {
+    if (tab === 'schema') {
+      if (loadedSchema) {
+        schemaState = structuredClone(loadedSchema.state);
+        schemaRows = loadedSchema.rows.map((t) => Object.assign({}, t));
+        rawMode = loadedSchema.rawMode;
+        // The version of the rows put back: edits kept through a load stayed on the older one, and a
+        // save after the discard asked about a change that was not there.
+        baseVersions.schema = loadedSchema.state.version;
+      }
+
+      return;
+    }
+
+    if (valuesState) {
+      valueRows = (valuesState.combined || []).map((e) => Object.assign({}, e));
+      valuesEnvironment = valuesState.environment;
+      baseVersions.values = valuesState.version;
+    }
+  }
+
   function switchTab(tab: Tab) {
     if (dirty) {
-      showConfirmModal('Discard unsaved changes and switch tabs?', () => doSwitchTab(tab));
+      showConfirmModal('Discard unsaved changes and switch tabs?', () => {
+        discardEdits(activeTab);
+        doSwitchTab(tab);
+      });
 
       return;
     }
@@ -1102,7 +1173,9 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       return;
     }
 
-    showJsonDiffModal(beforeText, raw, () => commitSave(() => commitSchemaSave(raw)));
+    const baseVersion = baseVersions.schema;
+
+    showJsonDiffModal(beforeText, raw, () => commitSave(() => commitSchemaSave(raw, baseVersion)));
   }
 
   /** Runs a confirmed save, with Save off until it and its reload are done (see `saving`). */
@@ -1128,6 +1201,15 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
   // included, stay on screen and the tab stays dirty.
   function showSaveError(e: unknown) {
     showBanner('error', 'Save failed: ' + escapeHtml((e instanceof Error && e.message) || String(e)), true);
+  }
+
+  /**
+   * A save's body with the version it was made on, when the load named one: taken with the save's
+   * baseline as the diff opens (a refresh finishing while it is open brings a newer version, and the
+   * save went over that change without asking).
+   */
+  function withBaseVersion<T extends object>(body: T, baseVersion: string | undefined): T & { baseVersion?: string } {
+    return baseVersion === undefined ? body : { ...body, baseVersion };
   }
 
   // PUTs a save and resolves to the server's JSON answer, or shows why the save failed and resolves
@@ -1175,6 +1257,35 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
       return putSave<T>(url, { ...(body as object), confirmEnvironment: confirmation });
     }
 
+    // Changed since the load (the file by hand or in another tab, the values in MI): saved, the change
+    // would be lost without a word. Saved over it only once confirmed, made on the version now.
+    if (r.status === 409 && data?.code === CHANGED_SINCE_LOAD_CODE && data.version !== undefined) {
+      const { version } = data;
+      const confirmed = await new Promise<boolean>((resolve) =>
+        showConfirmModal(
+          data.error || 'This changed since the editor loaded it. Save over the change?',
+          () => resolve(true),
+          {
+            okText: 'Save over it',
+            onCancel: () => resolve(false),
+            deliberate: true,
+          },
+        ),
+      );
+
+      if (!confirmed) {
+        showBanner(
+          'warning',
+          'Not saved: it changed since the editor loaded it. Use ↻ Refresh to see the change (your edits are dropped), or save again to save over it.',
+          true,
+        );
+
+        return null;
+      }
+
+      return putSave<T>(url, { ...(body as object), baseVersion: version });
+    }
+
     let message =
       (data && data.error) ||
       (r.ok
@@ -1211,9 +1322,34 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     render();
   }
 
-  async function commitSchemaSave(raw: string) {
+  /**
+   * What a save wrote, read as a load reads it: "Discard" puts the schema back as the file holds it.
+   * A save that ends with newer edits has no reload to do that, and a discard put the schema back
+   * as it was before the save.
+   */
+  function rememberSavedSchema(raw: string, version: string | undefined) {
+    let schema: SchemaDocument | null = null;
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+
+      if (parsed && typeof parsed === 'object' && Array.isArray((parsed as SchemaDocument).tags)) {
+        schema = parsed as SchemaDocument;
+      }
+    } catch {
+      // Raw text that isn't a schema: raw mode shows it as it is.
+    }
+
+    loadedSchema = {
+      state: { exists: true, schema, raw, version },
+      rows: schema ? schema.tags.map((t) => Object.assign({}, t)) : [],
+      rawMode: !schema,
+    };
+  }
+
+  async function commitSchemaSave(raw: string, baseVersion: string | undefined) {
     const saveEditSeq = editSeq;
-    const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', { raw });
+    const data = await putSave<SchemaSaveResponse>('/@api/variables/schema', withBaseVersion({ raw }, baseVersion));
 
     if (!data) {
       return;
@@ -1228,6 +1364,8 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // What the file holds now, also with newer edits: the next diff compares with it (it showed
     // the lines just saved as changes again).
     jsonBaseline.schema = raw;
+    baseVersions.schema = data.version;
+    rememberSavedSchema(raw, data.version);
 
     if (hasNewerEdits) {
       showBanner('warning', message + '<div>Newer edits remain unsaved.</div>', true);
@@ -2025,17 +2163,25 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // brings the rows of the environment the server works with now, and with them its name, which
     // would have let these tags through the server's check.
     const environment = valuesEnvironment;
+    const baseVersion = baseVersions.values;
 
-    showJsonDiffModal(beforeText, afterText, () => commitSave(() => commitValuesSave(tags, afterText, environment)));
+    showJsonDiffModal(beforeText, afterText, () =>
+      commitSave(() => commitValuesSave(tags, afterText, environment, baseVersion)),
+    );
   }
 
-  async function commitValuesSave(tags: ValueRow[], afterText: string, environment: string | undefined) {
+  async function commitValuesSave(
+    tags: ValueRow[],
+    afterText: string,
+    environment: string | undefined,
+    baseVersion: string | undefined,
+  ) {
     const saveEditSeq = editSeq;
     // With the environment the values were loaded in: the server refuses them in another one.
-    const data = await putSave<ValuesSaveResponse>('/@api/variables/values', {
-      tags,
-      ...(environment !== undefined ? { environment } : {}),
-    });
+    const data = await putSave<ValuesSaveResponse>(
+      '/@api/variables/values',
+      withBaseVersion({ tags, ...(environment !== undefined ? { environment } : {}) }, baseVersion),
+    );
 
     if (!data) {
       return;
@@ -2071,9 +2217,11 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     // What MI holds now, also with newer edits: the next diff compares with it, and the JSON
     // issues bar no longer takes the saved values for ones changed since the load.
     jsonBaseline.values = afterText;
+    baseVersions.values = data.version;
 
     if (valuesState) {
       valuesState.combined = tags.map((t) => ({ name: t.name, value: t.value }));
+      valuesState.version = data.version;
     }
 
     // The JSON issues bar may have been worked out while the PUT ran, against the old values: the
@@ -2414,8 +2562,20 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     }
   };
 
+  const onTabKey = (event: KeyboardEvent) => {
+    const $tab = event.target instanceof HTMLElement && event.target.matches('[role="tab"]') ? event.target : null;
+
+    if ($tab && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const at = TABS.indexOf($tab.dataset.tab as Tab);
+
+      event.preventDefault();
+      byId(`tab-${TABS[(at + 1) % TABS.length]}`)?.focus();
+    }
+  };
+
   const listeners: { [K in keyof DocumentEventMap]?: (event: DocumentEventMap[K]) => void } = {
     click: onClick,
+    keydown: onTabKey,
     input: onFieldEvent(inputActions),
     change: onFieldEvent(changeActions),
     mousedown: onMouseDown,
@@ -2432,8 +2592,7 @@ export function startVariablesEditor({ templateLess }: { templateLess: boolean }
     document.addEventListener(type, listener as EventListener);
   }
 
-  byId('tab-schema')!.classList.toggle('active', activeTab === 'schema');
-  byId('tab-values')!.classList.toggle('active', activeTab === 'values');
+  showActiveTab(activeTab);
   setUrlState(activeTab, valuesRawMode);
 
   // Skeleton first (nothing's cached yet on a fresh page load), then swap in the real content.

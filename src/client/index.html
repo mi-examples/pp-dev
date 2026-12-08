@@ -164,7 +164,7 @@
 
   {% if (backendBaseURL && !Number.isNaN(+appId)) { %}
   <span class="pp-dev-info__sep" aria-hidden="true"></span>
-  <button id="sync-template" class="sync-button" title="Sync template">
+  <button id="sync-template" class="sync-button" title="Sync template" aria-label="Sync template">
     <svg
       fill="none"
       width="16px"
@@ -184,7 +184,7 @@
   </button>
   {% } %} {% if (backendBaseURL) { %}
   <span class="pp-dev-info__sep" aria-hidden="true"></span>
-  <button class="pp-dev-info__users-btn" title="Users">
+  <button type="button" class="pp-dev-info__users-btn" title="Users" aria-label="Users">
     <svg
       fill="none"
       width="16px"
@@ -205,7 +205,7 @@
   {% } %}
 
   <span class="pp-dev-info__sep" aria-hidden="true"></span>
-  <button class="pp-dev-info__settings-btn" title="Panel settings">
+  <button type="button" class="pp-dev-info__settings-btn" title="Panel settings" aria-label="Panel settings">
     <svg
       fill="none"
       width="16px"

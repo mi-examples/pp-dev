@@ -14,12 +14,26 @@ export type EnvSwitchResult = { ok: true } | { ok: false; error: string };
 export type EnvSwitchHandler = (name: string) => Promise<EnvSwitchResult>;
 
 const HANDLER_KEY = Symbol.for('pp-dev.envSwitchHandler');
+const KEEPS_USERS_KEY = Symbol.for('pp-dev.envSwitchKeepsUsers');
 
-type WithHandler = typeof globalThis & { [HANDLER_KEY]?: EnvSwitchHandler };
+type WithHandler = typeof globalThis & { [HANDLER_KEY]?: EnvSwitchHandler; [KEEPS_USERS_KEY]?: boolean };
 
-/** The command's way to restart in another environment; `undefined` takes it back. */
-export function setEnvSwitchHandler(handler: EnvSwitchHandler | undefined): void {
+/**
+ * The command's way to restart in another environment; `undefined` takes it back. `keepsUsers`: the
+ * restart keeps the users added in the panel and the login on localhost with their MI instance (`pp-dev`
+ * restarts in the same process; `pp-dev next` hands them to its new server process through its supervisor).
+ */
+export function setEnvSwitchHandler(
+  handler: EnvSwitchHandler | undefined,
+  { keepsUsers = false }: { keepsUsers?: boolean } = {},
+): void {
   (globalThis as WithHandler)[HANDLER_KEY] = handler;
+  (globalThis as WithHandler)[KEEPS_USERS_KEY] = handler ? keepsUsers : undefined;
+}
+
+/** Whether a switch keeps the users and the login on localhost with their MI instance (see {@link setEnvSwitchHandler}). */
+export function switchKeepsUsers(): boolean {
+  return (globalThis as WithHandler)[KEEPS_USERS_KEY] === true;
 }
 
 /** Whether the command can restart in another environment: not under plain `vite` with the plugin. */

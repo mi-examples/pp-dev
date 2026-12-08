@@ -36,13 +36,16 @@ import { loadPPDevEnv } from '../../lib/env.js';
 import { NEXT_IGNORED_FLAGS, resolveNextListenAddress } from '../../lib/cli-options.js';
 import type { CAC } from 'cac';
 import {
+  answerUsersRequests,
   isNextServerProcess,
   reportNextServerReady,
   onUnrequestedEnvSwitchFailure,
   requestEnvSwitchFromSupervisor,
   superviseNextServer,
+  takeUsersFromSupervisor,
 } from '../next-supervisor.js';
 import { setEnvSwitchHandler } from '../../lib/env-switch.js';
+import { handOffUsers, takeOverUsers, type UsersHandoff } from '../../lib/user-store.js';
 import {
   type NextCommandCLIOptions,
   type NextBundlerChoice,
@@ -438,9 +441,9 @@ export function registerNextCommand(cli: CAC): void {
           /** Where an allowed upgrade goes; set with a backend (the dev-panel WebSocket, then Next's HMR). */
           let forwardUpgrade: ((req: IncomingMessage, socket: Socket, head: Buffer) => void) | null = null;
 
-          // Every upgrade, with or without a backend: the Host check first. On its first request Next
-          // adds an upgrade listener of its own to this server (setupWebSocketHandler), after this one;
-          // without a backend that listener takes every upgrade this check lets through. It also sees
+          // Every upgrade, with or without a backend: the Host check first. Next's own upgrade listener
+          // (setupWebSocketHandler, below) comes after this one; without a backend that listener takes
+          // every upgrade this check lets through. It also sees
           // the refused ones, on a socket that already has its 403, and refuses another site's Origin
           // itself (allowedDevOrigins).
           const onUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
@@ -453,13 +456,19 @@ export function registerNextCommand(cli: CAC): void {
             if (forwardUpgrade) {
               forwardUpgrade(req, socket, head);
             } else if ((httpServer as Server).listeners('upgrade').every((listener) => listener === onUpgrade)) {
-              // Nothing else can take it yet: before Next's first request (an open tab's HMR
-              // reconnecting after a restart), the socket would hang. Closed, the client retries.
+              // Nothing else can take it (a Next.js without setupWebSocketHandler, before its first
+              // request): the socket would hang. Closed, the client retries.
               socket.destroy();
             }
           };
 
           httpServer.on('upgrade', onUpgrade);
+
+          // Next's own upgrade listener (its HMR) now, not on its first request: an open tab's HMR
+          // client reconnects to a restarted server before the tab requests a page, and until then
+          // the handler `forwardUpgrade` hands it to never answered. The hung socket also held up
+          // the dev panel's, as the browser keeps one connection per host in the CONNECTING state.
+          (nextApp as { setupWebSocketHandler?: (server: Server) => void }).setupWebSocketHandler?.(httpServer);
 
           // pp-dev's middlewares: the chain `pp-dev` builds too (middleware-chain.ts), run here on the
           // raw http server before Next.js.
@@ -671,8 +680,9 @@ export function registerNextCommand(cli: CAC): void {
             // The supervisor starts the config watcher once the first server is up.
             reportNextServerReady();
             // A switch from the dev panel (PP-4840 phase 4) is the supervisor's to do: it starts a
-            // server process in the chosen environment, and this one ends.
-            setEnvSwitchHandler(requestEnvSwitchFromSupervisor);
+            // server process in the chosen environment, and this one ends. The users and the login on
+            // localhost go to that process through the supervisor, with their MI instance.
+            setEnvSwitchHandler(requestEnvSwitchFromSupervisor, { keepsUsers: true });
             // One a server process before this one asked, refused once a restart had stopped it.
             onUnrequestedEnvSwitchFailure(({ name, error }) => clientService?.reportEnvSwitchFailure(name, error));
           }
@@ -724,6 +734,26 @@ export function registerNextCommand(cli: CAC): void {
           await closeNextApp();
         },
       });
+
+      // The users added in the dev panel and the login on localhost of the server process before this
+      // one (a restart on a config change or a switch of the MI environment, PP-4840), taken over before
+      // the proxy binds the login and the setup ties the users to this server's MI instance: those of
+      // another instance are kept for it, and this one's come back. Handed to the next one on request.
+      const handedOver = await takeUsersFromSupervisor();
+
+      if (handedOver) {
+        try {
+          takeOverUsers(handedOver as UsersHandoff);
+        } catch (error) {
+          logger.warn(
+            colors.yellow(
+              `⚠️  The users of the dev server before could not be taken over: ${(error as Error).message}`,
+            ),
+          );
+        }
+      }
+
+      answerUsersRequests(handOffUsers);
 
       // Start the server
       await startNextServer();

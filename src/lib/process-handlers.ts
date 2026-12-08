@@ -12,8 +12,23 @@ export const SUPERVISOR_ENV_SWITCH_MESSAGE = 'pp-dev:env-switch';
 /** From the supervisor to the server process: the switch to `name` was refused, the server stays. */
 export const SUPERVISOR_ENV_SWITCH_FAILED_MESSAGE = 'pp-dev:env-switch-failed';
 
+/**
+ * Both ways: asks for the users added in the dev panel and the login on localhost (PP-4840). A new server
+ * process asks the supervisor as it starts, for those of the one before it; the supervisor asks the
+ * running one before it stops it for a restart.
+ */
+export const SUPERVISOR_USERS_REQUEST_MESSAGE = 'pp-dev:users-request';
+/**
+ * Both ways: the answer to {@link SUPERVISOR_USERS_REQUEST_MESSAGE}. `users` holds API tokens and MI
+ * sessions: it goes over this channel only, and the supervisor neither reads nor logs it.
+ */
+export const SUPERVISOR_USERS_MESSAGE = 'pp-dev:users';
+
 export type SupervisorMessage =
   | { type: typeof SUPERVISOR_READY_MESSAGE }
+  | { type: typeof SUPERVISOR_USERS_REQUEST_MESSAGE }
+  /** `null`: none to hand over (the first server process). */
+  | { type: typeof SUPERVISOR_USERS_MESSAGE; users: unknown }
   | { type: typeof SUPERVISOR_SHUTDOWN_MESSAGE; reason: string }
   | { type: typeof SUPERVISOR_ENV_SWITCH_MESSAGE; name: string }
   | {

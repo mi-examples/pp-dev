@@ -53,6 +53,11 @@ export interface EnvironmentResponse {
   /** Whether the server can restart in another one (not under plain `vite` with the plugin). */
   canSwitch?: boolean;
   /**
+   * Whether a switch keeps the users added in the panel and the login on localhost with their MI
+   * instance, back once it is switched back to (`pp-dev` and `pp-dev next` do).
+   */
+  switchKeepsUsers?: boolean;
+  /**
    * Why the last switch failed, when this server was started again in the environment it had after
    * it: the tabs waiting for the switch were not told over the WebSocket.
    */

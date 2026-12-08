@@ -104,6 +104,12 @@ export interface UserRegistryState {
   renamed: [string, string][];
 }
 
+/** What {@link UserRegistry.handOff} gives: the users of now, and those kept for other contexts. */
+export interface UserRegistryHandoff {
+  current: UserRegistryState;
+  kept: [string, UserRegistryState][];
+}
+
 export class UserRegistry {
   readonly #users = new Map<string, SavedUser>();
 
@@ -121,6 +127,12 @@ export class UserRegistry {
   /** Old names of renamed users, to their current name, so their old hosts send tabs on. */
   readonly #renamed = new Map<string, string>();
 
+  /**
+   * The users of the other contexts this process worked in, by context: switched back to one (a
+   * `pp-dev` switch of the MI environment, in the same process), its users are back.
+   */
+  readonly #kept = new Map<string, UserRegistryState>();
+
   /** Who each request goes as, decided once, when it is first asked (see {@link resolve}). */
   readonly #resolved = new WeakMap<object, RequestUser | undefined>();
 
@@ -131,12 +143,21 @@ export class UserRegistry {
 
   /**
    * Ties the users to a project and MI instance (`instance`, its URL). Switching to another one (a
-   * dev server restart with another `mi.url`, in the same process) drops every user: their tokens
-   * and sessions belong to the old instance and must not be sent to the new one.
+   * dev server restart with another `mi.url`, in the same process) takes every user away: their
+   * tokens and sessions belong to the old instance and must not be sent to the new one. They are kept
+   * for the old one, and back once it is switched back to.
    */
   useContext(context: string, instance?: string): void {
     if (this.#context !== undefined && this.#context !== context) {
-      this.clear();
+      const kept = this.#kept.get(context);
+
+      this.#keepFor(context);
+
+      if (kept) {
+        this.#putBack(kept);
+      } else {
+        this.#removeAll();
+      }
     }
 
     this.#context = context;
@@ -166,9 +187,53 @@ export class UserRegistry {
     };
   }
 
-  /** Puts back what {@link saveState} took; the users of now are removed, as on a context change. */
+  /**
+   * Puts back what {@link saveState} took; the users of now are removed, as on a context change, and
+   * kept for their context when it is another one.
+   */
   restoreState(state: UserRegistryState): void {
-    this.clear();
+    if (state.context !== undefined) {
+      this.#keepFor(state.context);
+    }
+
+    this.#putBack(state);
+  }
+
+  /**
+   * The users and those kept for other contexts, as plain data, for {@link takeOver} in another
+   * process: `pp-dev next` starts a new server process on a restart (PP-4840).
+   */
+  handOff(): UserRegistryHandoff {
+    return { current: this.saveState(), kept: [...this.#kept] };
+  }
+
+  /**
+   * Takes over what {@link handOff} gave, in place of whatever this registry held: in a server process
+   * that has not set up yet, before the setup ties the users to its project and MI instance.
+   */
+  takeOver(handoff: UserRegistryHandoff): void {
+    this.#kept.clear();
+    this.#putBack(handoff.current);
+
+    for (const [context, state] of handoff.kept) {
+      this.#kept.set(context, state);
+    }
+  }
+
+  /**
+   * Before working in `context`: the users of now are kept for theirs when it is another one, and
+   * what was kept for `context` is no longer (it is put back, or replaced).
+   */
+  #keepFor(context: string): void {
+    if (this.#context !== undefined && this.#context !== context) {
+      this.#kept.set(this.#context, this.saveState());
+    }
+
+    this.#kept.delete(context);
+  }
+
+  #putBack(state: UserRegistryState): void {
+    this.#removeAll();
 
     for (const user of state.users) {
       this.#users.set(user.name, user);
@@ -315,7 +380,13 @@ export class UserRegistry {
     return true;
   }
 
+  /** Removes every user, also those kept for other contexts. */
   clear(): void {
+    this.#kept.clear();
+    this.#removeAll();
+  }
+
+  #removeAll(): void {
     for (const name of [...this.#users.keys()]) {
       this.remove(name);
     }

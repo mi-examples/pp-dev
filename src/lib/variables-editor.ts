@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Application } from 'express';
 import { DistService, TEMPLATE_VARIABLES_FILE_NAME } from './dist.service.js';
 import { MiAPI } from './pp.middleware.js';
@@ -5,6 +6,7 @@ import { serveClientPage } from './client-page.js';
 import { type ProtectedEnvironment, describeEnvironment, getEnvironmentConfirmation } from './protected-environment.js';
 import { DEFAULT_ENV_NAME } from './pp-dev-config.js';
 import { ENVIRONMENT_CHANGED_CODE, PROTECTED_ENVIRONMENT_CODE } from '../shared/mi-environments.js';
+import { CHANGED_SINCE_LOAD_CODE } from '../shared/save-conflict.js';
 import {
   buildPageVariablesExport,
   isTemplateVariableTagType,
@@ -81,6 +83,27 @@ async function readSchemaFile(distService: DistService): Promise<SchemaFile | nu
   return { raw, schema: parsed as TemplateVariablesSchema };
 }
 
+const hash = (text: string) => createHash('sha1').update(text).digest('hex');
+
+/** What the schema file holds, as a version a save is checked against: `"none"` with no file. */
+function schemaVersion(file: SchemaFile | null): string {
+  return file ? hash(file.raw) : 'none';
+}
+
+/** The MI values as a version a save is checked against: their names and values, in name order. */
+function valuesVersion(live: readonly { name: string; value: string }[]): string {
+  const entries = live.map((entry) => [String(entry.name), String(entry.value)]);
+
+  return hash(JSON.stringify(entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+}
+
+/** The version a save says it was made on: checked only when it names one. */
+function baseVersionOf(body: unknown): string | undefined {
+  const base = (body as { baseVersion?: unknown } | undefined)?.baseVersion;
+
+  return typeof base === 'string' ? base : undefined;
+}
+
 /**
  * `null` when the file is missing, unreadable, or not valid `{tags: [...]}`. A tag without a name
  * (a hand-edited file; a save of the schema refuses it) is left out: it has no value to show, and
@@ -154,7 +177,10 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
 
     const file = await readSchemaFile(distService);
 
-    res.json(file ? { exists: true, ...file } : { exists: false, schema: null, raw: null });
+    res.json({
+      ...(file ? { exists: true, ...file } : { exists: false, schema: null, raw: null }),
+      version: schemaVersion(file),
+    });
   });
 
   // ── API: write the schema file ──────────────────────────────────────────────
@@ -242,6 +268,24 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
       }
     }
 
+    // Changed since the editor loaded it (by hand, by another tab): saved, the change would be lost
+    // without a word. The editor asks, and sends the save again made on the version named here.
+    const baseVersion = baseVersionOf(req.body);
+
+    if (baseVersion !== undefined) {
+      const version = schemaVersion(await readSchemaFile(distService));
+
+      if (version !== baseVersion) {
+        res.status(409).json({
+          code: CHANGED_SINCE_LOAD_CODE,
+          error: `${TEMPLATE_VARIABLES_FILE_NAME} changed since the editor loaded it. Save over the change?`,
+          version,
+        });
+
+        return;
+      }
+    }
+
     try {
       await distService.saveTemplateVariablesFile(Buffer.from(raw, 'utf-8'));
     } catch (error) {
@@ -255,7 +299,10 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
       return;
     }
 
-    res.json({ ok: true, warnings });
+    // The version of what this save wrote, which the editor takes as its baseline. Read back, it was
+    // the version of a change made right after (in another tab, by hand), which the editor's next
+    // save then went over without asking.
+    res.json({ ok: true, warnings, version: hash(raw) });
   });
 
   // ── API: read live values (+ schema, + the combined "what to show" view) ───
@@ -275,6 +322,7 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
         combined,
         local: miAPI.localPageVariables ?? null,
         ...(environment ? { environment: getEnvironmentConfirmation(environment) } : {}),
+        version: valuesVersion(live),
       });
     } catch (error) {
       res.status(502).json({
@@ -340,6 +388,35 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
       }
     }
 
+    // Changed in MI since the editor loaded them: a save is a full replacement, which would put the
+    // values back without a word. Asked after the environment checks, never for another environment.
+    const baseVersion = baseVersionOf(req.body);
+
+    if (baseVersion !== undefined) {
+      let version: string;
+
+      try {
+        version = valuesVersion(await miAPI.getLivePageVariables());
+      } catch (error) {
+        res.status(502).json({
+          error: 'Failed to check the live page variables before saving.',
+          details: error instanceof Error ? error.message : String(error),
+        });
+
+        return;
+      }
+
+      if (version !== baseVersion) {
+        res.status(409).json({
+          code: CHANGED_SINCE_LOAD_CODE,
+          error: 'The values changed in MI since the editor loaded them. Save over the change?',
+          version,
+        });
+
+        return;
+      }
+    }
+
     try {
       const schema = await readSchema(distService);
       const schemaMap = new Map<string, TemplateVariableTag>((schema?.tags ?? []).map((tag) => [tag.name, tag]));
@@ -365,7 +442,22 @@ export function registerVariablesEditorRoutes(app: Application, deps: VariablesE
         localError = error instanceof Error ? error.message : String(error);
       }
 
-      res.json({ ok: true, warnings, local: miAPI.localPageVariables ?? null, ...(localError ? { localError } : {}) });
+      // The values in MI now, as read back: the next save is made on them.
+      let version: string | undefined;
+
+      try {
+        version = valuesVersion(await miAPI.getLivePageVariables());
+      } catch {
+        // The next save goes unchecked; the save itself stands.
+      }
+
+      res.json({
+        ok: true,
+        warnings,
+        local: miAPI.localPageVariables ?? null,
+        ...(localError ? { localError } : {}),
+        ...(version !== undefined ? { version } : {}),
+      });
     } catch (error) {
       res.status(502).json({
         error: 'Failed to save live page variables.',

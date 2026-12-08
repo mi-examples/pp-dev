@@ -328,11 +328,13 @@ describe('pp-dev next without a backend', { timeout: 60_000 }, () => {
     expect(ppdev.lines.some((l) => /Backend URL/i.test(l))).toBe(false);
   });
 
-  // Before any request Next has no upgrade listener on the server yet, and the Host check has
-  // nowhere to pass an allowed upgrade on to: an open tab's HMR reconnecting after a restart hung.
-  // Runs before the first HTTP request of this suite.
-  it('closes an upgrade it cannot take yet, instead of leaving it hanging', async () => {
-    expect(await upgradeStatusWithHost(PORT, '/p/pp-dev-test-template/_next/hmr', `localhost:${PORT}`)).toBe('closed');
+  // Next added its upgrade listener only on its first request: an open tab's HMR reconnecting after
+  // a restart hung (it was closed instead, to be retried). Next's listener is set up with the server
+  // now, so the upgrade is answered. Runs before the first HTTP request of this suite.
+  it('answers an upgrade before the first request, instead of leaving it hanging', async () => {
+    expect(await upgradeStatusWithHost(PORT, '/p/pp-dev-test-template/_next/hmr', `localhost:${PORT}`)).toBe(
+      'HTTP/1.1 101 Switching Protocols',
+    );
   });
 
   it('serves the Request Inspector it advertises', async () => {

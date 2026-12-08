@@ -140,6 +140,23 @@ describe('Request Inspector page', () => {
         return new Response(JSON.stringify({ requests: summaries, total: 2, memoryUsage: 512, maxMemory: 1024 }));
       }
 
+      // Filtered on the server, which keeps more than it lists unfiltered: an older request, '0'.
+      if (url.startsWith('/@api/requests?')) {
+        const query = new URLSearchParams(url.split('?')[1]);
+        const search = query.get('search') ?? '';
+        const method = query.get('method') ?? '';
+        const kept = [{ ...summaries[0]!, id: '0', url: '/old/report', user: 'alice' }, ...summaries];
+
+        return new Response(
+          JSON.stringify({
+            requests: kept.filter((r) => r.url.includes(search) && (!method || r.method === method)),
+            total: 3,
+            memoryUsage: 512,
+            maxMemory: 1024,
+          }),
+        );
+      }
+
       return new Response(JSON.stringify(entry));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -182,6 +199,143 @@ describe('Request Inspector page', () => {
     expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
       '1',
     ]);
+  });
+
+  // A URL only another user requested: the filtered list, which has no request of the user picked,
+  // rebuilt the user filter from its own requests, dropped the pick and listed the other user's.
+  it('keeps the user picked when a URL filter lists none of its requests', async () => {
+    const user = $('#user-select') as HTMLSelectElement;
+    const search = $('#search-input') as HTMLInputElement;
+
+    user.value = 'qa';
+    user.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    search.value = '/data';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(user.value).toBe('qa');
+    expect(document.querySelectorAll('.req-item')).toHaveLength(0);
+  });
+
+  it('finds a request older than the latest ones listed, filtering on the server', async () => {
+    const search = $('#search-input') as HTMLInputElement;
+
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledWith('/@api/requests?search=%2Fold');
+    expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
+      '0',
+    ]);
+  });
+
+  // The user filter was left as the latest requests had it during a search: alice, found only among
+  // older ones, could not be picked.
+  it('offers the users of the older requests a search finds, dropping none', async () => {
+    const user = $('#user-select') as HTMLSelectElement;
+    const search = $('#search-input') as HTMLInputElement;
+    const options = () => Array.from(user.options).map((o) => o.value);
+
+    user.value = 'qa';
+    user.dispatchEvent(new Event('change', { bubbles: true }));
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(options()).toEqual(['', '@original', 'alice', 'qa']);
+    expect(user.value).toBe('qa');
+
+    user.value = 'alice';
+    user.dispatchEvent(new Event('change', { bubbles: true }));
+
+    expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
+      '0',
+    ]);
+  });
+
+  // The request a search found older than the latest listed unfiltered: clearing the search took it for
+  // deleted, and closed it.
+  it('keeps showing a request a search found once the search is cleared', async () => {
+    const search = $('#search-input') as HTMLInputElement;
+    const detail = $('#detail-panel') as HTMLElement;
+    let kept = 3;
+    const filtered = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url === '/@api/requests'
+        ? new Response(JSON.stringify({ requests: summaries, total: kept, memoryUsage: 512, maxMemory: 1024 }))
+        : filtered(url, init),
+    );
+
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    click($('.req-item[data-id="0"] .req-url'));
+    await flush();
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(detail.style.display).toBe('flex');
+
+    // Gone once the list holds every request kept, and not it.
+    kept = 2;
+    $('#method-select')!.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+
+    expect(detail.style.display).toBe('none');
+  });
+
+  // The method, status and source filters all read "All", with nothing naming them.
+  it('names its filters', () => {
+    const named = ['#method-select', '#status-select', '#source-select', '#user-select'].map((id) => {
+      const select = $(id) as HTMLSelectElement;
+
+      return [select.getAttribute('aria-label'), select.options[0]!.textContent];
+    });
+
+    expect(named).toEqual([
+      ['Method', 'All methods'],
+      ['Status', 'All statuses'],
+      ['Source', 'All sources'],
+      ['User', 'All users'],
+    ]);
+  });
+
+  // The rows were plain divs the keyboard could not reach or pick.
+  it.each(['Enter', ' '])('shows a request picked with %j from its row, keeping the focus on it', async (key) => {
+    const row = () => $('.req-item[data-id="1"]') as HTMLElement;
+
+    expect([row().getAttribute('role'), row().tabIndex]).toEqual(['button', 0]);
+
+    row().focus();
+
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+
+    row().dispatchEvent(event);
+    await flush();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith('/@api/requests/1');
+    expect(row().getAttribute('aria-current')).toBe('true');
+    // The list was drawn again to mark the row, and the focus stayed on it.
+    expect(document.activeElement).toBe(row());
+  });
+
+  // Each poll drew the list again, the same rows included: the row with the focus was a new element
+  // every two seconds, announced again by a screen reader.
+  it('leaves the rows alone when a refresh brings nothing new', async () => {
+    const row = $('.req-item[data-id="1"]') as HTMLElement;
+
+    row.focus();
+    $('#method-select')!.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect($('.req-item[data-id="1"]')).toBe(row);
+    expect(document.activeElement).toBe(row);
   });
 
   it('shows a request when its row is clicked', async () => {
@@ -297,6 +451,21 @@ describe('Request Inspector page', () => {
     stop();
     fetchMock.mockClear();
     click($('.req-item[data-id="1"]'));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    stop = () => {};
+  });
+
+  it('stops filtering once stopped', () => {
+    stop();
+    fetchMock.mockClear();
+
+    const search = $('#search-input') as HTMLInputElement;
+
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    search.dispatchEvent(new Event('change', { bubbles: true }));
 
     expect(fetchMock).not.toHaveBeenCalled();
 

@@ -40,6 +40,7 @@ describe('saveDevServerState', () => {
   afterEach(() => {
     userRegistry.clear();
     originalSession.clear();
+    originalSession.forgetKept();
     authProvider.reset();
   });
 
@@ -180,6 +181,77 @@ describe('saveDevServerState', () => {
 
   // The setup kept the MI instance (or never ran): the running server's changes meanwhile were undone,
   // a user removed brought back with its kept token, another default user dropped.
+  // U3: a switch to an environment of another MI URL dropped every saved user and the login on
+  // localhost, without a word; switched back, they were gone too.
+  it("brings an instance's users, default user and login back when it is switched back to", () => {
+    setUpFor('https://mi');
+    userRegistry.add({ name: 'alice', kind: 'token', token: 'mi-token' });
+    userRegistry.setDefaultUser('alice');
+    logIn('mi-session');
+
+    setUpFor('https://stg70');
+
+    expect(userRegistry.list()).toEqual([]);
+    expect(originalSession.session).toBeUndefined();
+
+    userRegistry.add({ name: 'target', kind: 'token', token: 'stg70-token' });
+    logIn('stg70-session');
+    setUpFor('https://mi');
+
+    expect(userRegistry.list().map((user) => [user.name, user.token])).toEqual([['alice', 'mi-token']]);
+    expect(userRegistry.defaultUser?.name).toBe('alice');
+    expect(originalSession.for('https://mi').session).toBe('mi-session');
+
+    setUpFor('https://stg70');
+
+    expect(userRegistry.list().map((user) => user.name)).toEqual(['target']);
+    expect(originalSession.for('https://stg70').session).toBe('stg70-session');
+  });
+
+  // The rollback puts the old instance's users back: what was kept for it must not come back later,
+  // over what the server that stayed changed since, and the new instance's must not be lost.
+  it('keeps nothing stale for the instance a failed switch stayed on', () => {
+    setUpFor('https://mi');
+    userRegistry.add({ name: 'alice', kind: 'token', token: 'mi-token' });
+    logIn('mi-session');
+    setUpFor('https://stg70');
+    userRegistry.add({ name: 'target', kind: 'token', token: 'stg70-token' });
+    setUpFor('https://mi');
+
+    const restore = saveDevServerState();
+
+    setUpFor('https://stg70');
+    restore();
+
+    // The server that stayed: its user removed, logged in again.
+    userRegistry.remove('alice');
+    logIn('mi-session-2');
+
+    setUpFor('https://stg70');
+
+    expect(userRegistry.list().map((user) => user.name)).toEqual(['target']);
+
+    setUpFor('https://mi');
+
+    expect(userRegistry.list()).toEqual([]);
+    expect(originalSession.for('https://mi').session).toBe('mi-session-2');
+  });
+
+  it("keeps one project's users apart from another's on the same instance", () => {
+    setUpFor('https://mi');
+    userRegistry.add({ name: 'alice', kind: 'token', token: 'mi-token' });
+    logIn('mi-session');
+    startKeepingUsers({ persist: false, miAPI: {} as MiAPI, projectRoot: '/other-app', miUrl: 'https://mi' });
+
+    expect(userRegistry.list()).toEqual([]);
+    // Another project forgets the login, as before.
+    expect(originalSession.session).toBeUndefined();
+
+    setUpFor('https://mi');
+
+    expect(userRegistry.list().map((user) => user.name)).toEqual(['alice']);
+  });
+
   it("leaves the running server's changes when the setup kept the instance", () => {
     setUpFor('https://mi');
     userRegistry.add({ name: 'alice', kind: 'token', token: 'mi-token' });

@@ -101,6 +101,20 @@ describe('the MI environment switcher', () => {
     expect($section.classList.contains('pp-dev-info__env-section--none')).toBe(true);
   });
 
+  // A switch to another MI URL took the saved users and the login on localhost away without a word.
+  it.each([
+    [true, 'stay with their MI instance'],
+    [false, 'do not survive the restart'],
+  ])('says what a switch does to the users (keeps them: %s)', async (switchKeepsUsers, says) => {
+    const { deps, choose } = await setup({
+      environments: { ...ENVIRONMENTS, switchKeepsUsers } as typeof ENVIRONMENTS,
+    });
+
+    await choose('stg70');
+
+    expect(deps.confirmModal).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining(says) }));
+  });
+
   it('asks the server to switch once the choice is confirmed', async () => {
     const { hot, deps, choose } = await setup();
 
