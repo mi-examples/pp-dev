@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.6.1](https://github.com/mi-examples/pp-dev/compare/v1.6.0...v1.6.1) (2026-12-08)
+
+### Bug fixes
+
+- Under `pp-dev next`, users added in the dev panel, the default user, renamed hosts and the login on localhost now survive a server restart after a config change or an MI environment switch.
+- Switching to an MI environment with a different MI URL now keeps saved users and the login on localhost with their MI instance and restores them when you switch back, and the switch confirmation explains what happens to them.
+- Under `pp-dev next`, an open tab's Next.js HMR connection no longer hangs after a restart, so Sync no longer shows "No connection" until the tab is reloaded.
+- The MI environment switcher's dropdown list now follows the panel's Dark, Light or Auto theme, so its options are no longer unreadable.
+- The request inspector's URL and method filters now search every captured request, not only the latest 500.
+- In the request inspector, the user filter keeps users found by a search among older requests and keeps the picked user when a URL filter lists none of its requests.
+- The request inspector's list is no longer redrawn when a refresh brings nothing new.
+- Removing a user now asks for confirmation first, and a double click on × sends only one removal instead of showing a "There is no user named …" error.
+- localhost now reloads when it starts working as another default user, including when its default user is removed or changed in another tab.
+- When you pick default users in quick succession, they are applied in order and only the latest pick reloads the page.
+- The variables editor now asks before a save overwrites changes made since the load, and saves on the version the changes were made on.
+- In the variables editor, edits made while a load is in progress are kept on the version they were made on.
+- Discarding in the variables editor now correctly restores the schema and version a save wrote, even with newer edits, and discarding on a tab switch now throws the edits away.
+- The variables editor now shows its tabs when an option or column list contains a `null`.
+- A static select column in a variables list now shows the item's stored value, and offers an empty choice instead of showing the first option for items without a value.
+- The settings and users popovers now stay within a short window and scroll, so all their controls can be reached.
+- Turning on auto-hide while the settings popover is open no longer slides the panel away.
+- A click on the panel's drag handle no longer moves the panel, and a drag now snaps to the corner nearest the panel's centre.
+- The panel can now be minimized and restored with the keyboard, and the controls of a minimized panel are removed from the tab order.
+- Focus now moves into the Users and Panel settings popovers and returns to their button on Escape, and Escape in the Users edit form closes only the form.
+- The confirm dialog now keeps keyboard focus inside it and returns focus to the button that opened it.
+- Panel controls now show a visible keyboard focus outline, icons take their button's colour, and icon buttons and the sync button's unavailable state are announced to screen readers.
+- In the request inspector, filters now have accessible names and requests can be selected with Enter or Space, with a visible focus outline.
+- The variables editor's Schema and Values tabs are now announced as tabs.
+
+### Other changes
+
+- Updated `http-proxy-middleware` to 4.2.2 to address a security advisory.
+
 ## [1.6.0](https://github.com/mi-examples/pp-dev/compare/v1.5.1...v1.6.0) (2026-12-01)
 
 ### Features
