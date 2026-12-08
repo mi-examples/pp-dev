@@ -145,7 +145,7 @@ describe('Request Inspector page', () => {
         const query = new URLSearchParams(url.split('?')[1]);
         const search = query.get('search') ?? '';
         const method = query.get('method') ?? '';
-        const kept = [{ ...summaries[0]!, id: '0', url: '/old/report' }, ...summaries];
+        const kept = [{ ...summaries[0]!, id: '0', url: '/old/report', user: 'alice' }, ...summaries];
 
         return new Response(
           JSON.stringify({
@@ -229,6 +229,63 @@ describe('Request Inspector page', () => {
     expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
       '0',
     ]);
+  });
+
+  // The user filter was left as the latest requests had it during a search: alice, found only among
+  // older ones, could not be picked.
+  it('offers the users of the older requests a search finds, dropping none', async () => {
+    const user = $('#user-select') as HTMLSelectElement;
+    const search = $('#search-input') as HTMLInputElement;
+    const options = () => Array.from(user.options).map((o) => o.value);
+
+    user.value = 'qa';
+    user.dispatchEvent(new Event('change', { bubbles: true }));
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(options()).toEqual(['', '@original', 'alice', 'qa']);
+    expect(user.value).toBe('qa');
+
+    user.value = 'alice';
+    user.dispatchEvent(new Event('change', { bubbles: true }));
+
+    expect(Array.from(document.querySelectorAll('.req-item')).map((el) => (el as HTMLElement).dataset.id)).toEqual([
+      '0',
+    ]);
+  });
+
+  // The request a search found older than the latest listed unfiltered: clearing the search took it for
+  // deleted, and closed it.
+  it('keeps showing a request a search found once the search is cleared', async () => {
+    const search = $('#search-input') as HTMLInputElement;
+    const detail = $('#detail-panel') as HTMLElement;
+    let kept = 3;
+    const filtered = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url === '/@api/requests'
+        ? new Response(JSON.stringify({ requests: summaries, total: kept, memoryUsage: 512, maxMemory: 1024 }))
+        : filtered(url, init),
+    );
+
+    search.value = '/old';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    click($('.req-item[data-id="0"] .req-url'));
+    await flush();
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+
+    expect(detail.style.display).toBe('flex');
+
+    // Gone once the list holds every request kept, and not it.
+    kept = 2;
+    $('#method-select')!.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+
+    expect(detail.style.display).toBe('none');
   });
 
   // The method, status and source filters all read "All", with nothing naming them.
