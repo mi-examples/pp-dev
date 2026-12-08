@@ -4,7 +4,7 @@
 
 ### Bug fixes
 
-- Under `pp-dev next`, users added in the dev panel, the default user, renamed hosts and the login on localhost now survive a server restart after a config change or an MI environment switch, and a restart goes ahead even if the server exits during the handover.
+- Under `pp-dev next`, users added in the dev panel, the default user, renamed hosts and the login on localhost now survive a server restart after a config change or an MI environment switch.
 - Switching to an MI environment with a different MI URL now keeps saved users and the login on localhost with their MI instance and restores them when you switch back, and the switch confirmation explains what happens to them.
 - Under `pp-dev next`, an open tab's Next.js HMR connection no longer hangs after a restart, so Sync no longer shows "No connection" until the tab is reloaded.
 - The MI environment switcher's dropdown list now follows the panel's Dark, Light or Auto theme, so its options are no longer unreadable.
